@@ -1,0 +1,1221 @@
+#include "database.h"
+
+#include <QDateTime>
+#include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QStringList>
+#include <QVariant>
+
+namespace {
+
+const QStringList kSchema = {
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS users ("
+        " id INTEGER PRIMARY KEY,"
+        " created_at TEXT,"
+        " updated_at TEXT,"
+        " is_project INTEGER NOT NULL DEFAULT 0,"
+        " fetched_at TEXT NOT NULL,"
+        " name TEXT,"
+        " city TEXT,"
+        " birthday TEXT,"
+        " sex TEXT,"
+        " client_state_id INTEGER,"
+        " adv_source_id INTEGER,"
+        " create_source_id INTEGER,"
+        " phone TEXT,"
+        " email TEXT"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS tags ("
+        " id INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS custom_tags ("
+        " tag_id INTEGER PRIMARY KEY,"
+        " added_at TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS user_tags ("
+        " user_id INTEGER NOT NULL,"
+        " tag_id INTEGER NOT NULL,"
+        " PRIMARY KEY (user_id, tag_id)"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS managers ("
+        " id INTEGER PRIMARY KEY,"
+        " created_at TEXT,"
+        " fetched_at TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS snapshots ("
+        " snapshot_date TEXT PRIMARY KEY,"
+        " taken_at TEXT NOT NULL,"
+        " project_users INTEGER NOT NULL,"
+        " total_users INTEGER NOT NULL,"
+        " volunteers INTEGER NOT NULL,"
+        " source TEXT NOT NULL DEFAULT 'live'"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS meta ("
+        " key TEXT PRIMARY KEY,"
+        " value TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS participant_notes ("
+        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " user_id INTEGER NOT NULL,"
+        " author TEXT NOT NULL,"
+        " body TEXT NOT NULL,"
+        " created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE INDEX IF NOT EXISTS idx_participant_notes_user ON participant_notes(user_id)"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS client_statuses ("
+        " id INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS adv_sources ("
+        " id INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS create_sources ("
+        " id INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL"
+        ")"),
+    QStringLiteral("CREATE INDEX IF NOT EXISTS idx_user_tags_tag ON user_tags(tag_id)"),
+    QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_project ON users(is_project)"),
+    QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)"),
+};
+
+QString nowIso()
+{
+    return toIsoDateTime(QDateTime::currentDateTimeUtc());
+}
+
+QVariant dateOrNull(const QDateTime &value)
+{
+    return value.isValid() ? QVariant(toIsoDateTime(value)) : QVariant();
+}
+
+QStringList placeholders(int count)
+{
+    QStringList parts;
+    parts.reserve(count);
+    for (int i = 0; i < count; ++i)
+        parts.append(QStringLiteral("?"));
+    return parts;
+}
+
+bool isReferenceTable(const QString &table)
+{
+    return table == QLatin1String("client_statuses")
+        || table == QLatin1String("adv_sources")
+        || table == QLatin1String("create_sources");
+}
+
+}
+
+Database::Database(QString connectionName)
+    : connectionName_(std::move(connectionName))
+{
+}
+
+Database::~Database()
+{
+    close();
+}
+
+void Database::setError(const QString &error) const
+{
+    lastError_ = error;
+    qWarning().noquote() << "Database:" << error;
+}
+
+QString Database::lastError() const
+{
+    return lastError_;
+}
+
+bool Database::open(const QString &path, QString *error)
+{
+    close();
+    lastError_.clear();
+
+    if (path.trimmed().isEmpty()) {
+        setError(QStringLiteral("Не задан путь к локальной базе данных."));
+        if (error)
+            *error = lastError_;
+        return false;
+    }
+
+    if (path != QLatin1String(":memory:")) {
+        const QFileInfo info(path);
+        QDir().mkpath(info.absolutePath());
+    }
+
+    db_ = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName_);
+    db_.setDatabaseName(path);
+    db_.setConnectOptions(QStringLiteral("QSQLITE_BUSY_TIMEOUT=30000"));
+    if (!db_.open()) {
+        setError(QStringLiteral("Не удалось открыть базу %1: %2").arg(path, db_.lastError().text()));
+        if (error)
+            *error = lastError_;
+        close();
+        return false;
+    }
+
+    QSqlQuery pragma(db_);
+    pragma.exec(QStringLiteral("PRAGMA journal_mode=WAL"));
+    pragma.exec(QStringLiteral("PRAGMA synchronous=NORMAL"));
+    pragma.exec(QStringLiteral("PRAGMA busy_timeout=30000"));
+    pragma.exec(QStringLiteral("PRAGMA foreign_keys=ON"));
+
+    if (!initSchema(error)) {
+        close();
+        return false;
+    }
+
+    if (path != QLatin1String(":memory:")) {
+#ifdef Q_OS_UNIX
+        const QFileInfo info(path);
+        const QString directory = info.absolutePath();
+        const QString appDataDirectory =
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+
+        // A custom database path may live in a shared directory, so only the
+        // application's own data directory is chmod'ed.
+        if (!appDataDirectory.isEmpty()
+            && QDir::cleanPath(directory) == QDir::cleanPath(appDataDirectory)) {
+            QFile::setPermissions(directory, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                               | QFileDevice::ExeOwner);
+            QDir parent(directory);
+            if (parent.cdUp())
+                QFile::setPermissions(parent.absolutePath(),
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                          | QFileDevice::ExeOwner);
+        }
+
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        for (const QString &suffix : {QStringLiteral("-wal"), QStringLiteral("-shm")}) {
+            const QString sidecar = path + suffix;
+            if (QFile::exists(sidecar))
+                QFile::setPermissions(sidecar,
+                                      QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        }
+#endif
+    }
+
+    path_ = path;
+    return true;
+}
+
+void Database::close()
+{
+    if (db_.isValid()) {
+        if (db_.isOpen())
+            db_.close();
+        db_ = QSqlDatabase();
+        QSqlDatabase::removeDatabase(connectionName_);
+    }
+    path_.clear();
+}
+
+bool Database::isOpen() const
+{
+    return db_.isValid() && db_.isOpen();
+}
+
+QString Database::path() const
+{
+    return path_;
+}
+
+bool Database::execSimple(const QString &sql)
+{
+    QSqlQuery query(db_);
+    if (!query.exec(sql)) {
+        setError(QStringLiteral("SQL error: %1 (%2)").arg(query.lastError().text(), sql.left(120)));
+        return false;
+    }
+    return true;
+}
+
+bool Database::initSchema(QString *error)
+{
+    for (const QString &statement : kSchema) {
+        if (!execSimple(statement)) {
+            if (error)
+                *error = lastError_;
+            return false;
+        }
+    }
+    return true;
+}
+
+QString Database::meta(const QString &key, const QString &fallback) const
+{
+    if (!isOpen())
+        return fallback;
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral("SELECT value FROM meta WHERE key = ?"));
+    query.addBindValue(key);
+    if (!query.exec() || !query.next())
+        return fallback;
+    return query.value(0).toString();
+}
+
+void Database::setMeta(const QString &key, const QString &value)
+{
+    if (!isOpen())
+        return;
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT INTO meta(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value"));
+    query.addBindValue(key);
+    query.addBindValue(value.isNull() ? QStringLiteral("") : value);
+    if (!query.exec())
+        setError(QStringLiteral("Не удалось сохранить meta %1: %2").arg(key, query.lastError().text()));
+}
+
+int Database::countUsers() const
+{
+    if (!isOpen())
+        return 0;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM users")) || !query.next())
+        return 0;
+    return query.value(0).toInt();
+}
+
+int Database::countProjectUsers() const
+{
+    if (!isOpen())
+        return 0;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM users WHERE is_project = 1")) || !query.next())
+        return 0;
+    return query.value(0).toInt();
+}
+
+int Database::countManagers() const
+{
+    if (!isOpen())
+        return 0;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM managers")) || !query.next())
+        return 0;
+    return query.value(0).toInt();
+}
+
+int Database::countUsersForTags(const QVector<qint64> &tagIds) const
+{
+    if (!isOpen() || tagIds.isEmpty())
+        return 0;
+
+    QStringList ids;
+    ids.reserve(tagIds.size());
+    for (qint64 id : tagIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT COUNT(DISTINCT user_id) FROM user_tags WHERE tag_id IN (%1)")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql) || !query.next())
+        return 0;
+    return query.value(0).toInt();
+}
+
+QVector<TagRow> Database::tagsWithCounts() const
+{
+    QVector<TagRow> result;
+    if (!isOpen())
+        return result;
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT t.id, t.name, COUNT(DISTINCT ut.user_id) AS users, "
+        "EXISTS(SELECT 1 FROM custom_tags c WHERE c.tag_id = t.id) AS is_custom "
+        "FROM tags t LEFT JOIN user_tags ut ON ut.tag_id = t.id "
+        "GROUP BY t.id, t.name ORDER BY t.name");
+    if (!query.exec(sql))
+        return result;
+
+    while (query.next()) {
+        TagRow row;
+        row.id = query.value(0).toLongLong();
+        row.name = query.value(1).toString();
+        row.users = query.value(2).toInt();
+        row.custom = query.value(3).toInt() != 0;
+        result.append(row);
+    }
+    return result;
+}
+
+QSet<qint64> Database::customTagIds() const
+{
+    QSet<qint64> result;
+    if (!isOpen())
+        return result;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT tag_id FROM custom_tags")))
+        return result;
+    while (query.next())
+        result.insert(query.value(0).toLongLong());
+    return result;
+}
+
+bool Database::addCustomTag(qint64 tagId)
+{
+    if (!isOpen())
+        return false;
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO custom_tags(tag_id, added_at) VALUES (?, ?)"));
+    query.addBindValue(tagId);
+    query.addBindValue(nowIso());
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool Database::removeCustomTag(qint64 tagId)
+{
+    if (!isOpen())
+        return false;
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral("DELETE FROM custom_tags WHERE tag_id = ?"));
+    query.addBindValue(tagId);
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &projectIds)
+{
+    if (!isOpen())
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    bool ok = true;
+    const QString fetchedAt = nowIso();
+
+    auto rollback = [this, &ok]() {
+        ok = false;
+        db_.rollback();
+    };
+
+    {
+        QSqlQuery query(db_);
+        for (const QString &sql : {
+                 QStringLiteral("DELETE FROM user_tags"),
+                 QStringLiteral("DELETE FROM users"),
+                 QStringLiteral("DELETE FROM tags"),
+             }) {
+            if (!query.exec(sql)) {
+                setError(query.lastError().text());
+                rollback();
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        QHash<qint64, QString> tagNames;
+        for (const UserRow &user : users) {
+            for (const UserTag &tag : user.tags)
+                tagNames.insert(tag.id, tag.name);
+        }
+
+        QSqlQuery tagQuery(db_);
+        tagQuery.prepare(QStringLiteral("INSERT OR REPLACE INTO tags(id, name) VALUES (?, ?)"));
+        for (auto it = tagNames.cbegin(); it != tagNames.cend() && ok; ++it) {
+            tagQuery.addBindValue(it.key());
+            tagQuery.addBindValue(it.value());
+            if (!tagQuery.exec()) {
+                setError(tagQuery.lastError().text());
+                rollback();
+            }
+        }
+    }
+
+    if (ok) {
+        QSqlQuery userQuery(db_);
+        userQuery.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO users"
+            "(id, created_at, updated_at, is_project, fetched_at, name, city, birthday, "
+            " sex, client_state_id, adv_source_id, create_source_id, phone, email) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        for (const UserRow &user : users) {
+            userQuery.addBindValue(user.id);
+            userQuery.addBindValue(dateOrNull(user.createdAt));
+            userQuery.addBindValue(dateOrNull(user.updatedAt));
+            userQuery.addBindValue(projectIds.contains(user.id) ? 1 : 0);
+            userQuery.addBindValue(fetchedAt);
+            userQuery.addBindValue(user.name);
+            userQuery.addBindValue(user.city);
+            userQuery.addBindValue(user.birthday);
+            userQuery.addBindValue(user.sex);
+            userQuery.addBindValue(user.clientStateId >= 0 ? QVariant(user.clientStateId) : QVariant());
+            userQuery.addBindValue(user.advSourceId >= 0 ? QVariant(user.advSourceId) : QVariant());
+            userQuery.addBindValue(user.createSourceId >= 0 ? QVariant(user.createSourceId) : QVariant());
+            userQuery.addBindValue(user.phone.isEmpty() ? QVariant() : QVariant(user.phone));
+            userQuery.addBindValue(user.email.isEmpty() ? QVariant() : QVariant(user.email));
+            if (!userQuery.exec()) {
+                setError(userQuery.lastError().text());
+                rollback();
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        QSqlQuery pairQuery(db_);
+        pairQuery.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO user_tags(user_id, tag_id) VALUES (?, ?)"));
+        for (const UserRow &user : users) {
+            for (const UserTag &tag : user.tags) {
+                pairQuery.addBindValue(user.id);
+                pairQuery.addBindValue(tag.id);
+                if (!pairQuery.exec()) {
+                    setError(pairQuery.lastError().text());
+                    rollback();
+                    break;
+                }
+            }
+            if (!ok)
+                break;
+        }
+    }
+
+    if (!ok)
+        return false;
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &projectIds)
+{
+    if (!isOpen())
+        return false;
+    if (users.isEmpty())
+        return true;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    bool ok = true;
+    const QString fetchedAt = nowIso();
+
+    auto fail = [this, &ok](const QString &message) {
+        setError(message);
+        ok = false;
+        db_.rollback();
+    };
+
+    const int chunkSize = 400;
+    for (int start = 0; start < users.size() && ok; start += chunkSize) {
+        const int end = qMin(start + chunkSize, users.size());
+        QStringList ids;
+        ids.reserve(end - start);
+        for (int i = start; i < end; ++i)
+            ids.append(QString::number(users.at(i).id));
+
+        QSqlQuery query(db_);
+        const QString sql = QStringLiteral("DELETE FROM user_tags WHERE user_id IN (%1)")
+                                .arg(ids.join(QLatin1Char(',')));
+        if (!query.exec(sql)) {
+            fail(query.lastError().text());
+            break;
+        }
+    }
+
+    if (ok) {
+        QHash<qint64, QString> tagNames;
+        for (const UserRow &user : users) {
+            for (const UserTag &tag : user.tags)
+                tagNames.insert(tag.id, tag.name);
+        }
+
+        QSqlQuery tagQuery(db_);
+        tagQuery.prepare(QStringLiteral("INSERT OR REPLACE INTO tags(id, name) VALUES (?, ?)"));
+        for (auto it = tagNames.cbegin(); it != tagNames.cend() && ok; ++it) {
+            tagQuery.addBindValue(it.key());
+            tagQuery.addBindValue(it.value());
+            if (!tagQuery.exec())
+                fail(tagQuery.lastError().text());
+        }
+    }
+
+    if (ok) {
+        QSqlQuery userQuery(db_);
+        userQuery.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO users"
+            "(id, created_at, updated_at, is_project, fetched_at, name, city, birthday, "
+            " sex, client_state_id, adv_source_id, create_source_id, phone, email) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        for (const UserRow &user : users) {
+            userQuery.addBindValue(user.id);
+            userQuery.addBindValue(dateOrNull(user.createdAt));
+            userQuery.addBindValue(dateOrNull(user.updatedAt));
+            userQuery.addBindValue(projectIds.contains(user.id) ? 1 : 0);
+            userQuery.addBindValue(fetchedAt);
+            userQuery.addBindValue(user.name);
+            userQuery.addBindValue(user.city);
+            userQuery.addBindValue(user.birthday);
+            userQuery.addBindValue(user.sex);
+            userQuery.addBindValue(user.clientStateId >= 0 ? QVariant(user.clientStateId) : QVariant());
+            userQuery.addBindValue(user.advSourceId >= 0 ? QVariant(user.advSourceId) : QVariant());
+            userQuery.addBindValue(user.createSourceId >= 0 ? QVariant(user.createSourceId) : QVariant());
+            userQuery.addBindValue(user.phone.isEmpty() ? QVariant() : QVariant(user.phone));
+            userQuery.addBindValue(user.email.isEmpty() ? QVariant() : QVariant(user.email));
+            if (!userQuery.exec()) {
+                fail(userQuery.lastError().text());
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        QSqlQuery pairQuery(db_);
+        pairQuery.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO user_tags(user_id, tag_id) VALUES (?, ?)"));
+        for (const UserRow &user : users) {
+            for (const UserTag &tag : user.tags) {
+                pairQuery.addBindValue(user.id);
+                pairQuery.addBindValue(tag.id);
+                if (!pairQuery.exec()) {
+                    fail(pairQuery.lastError().text());
+                    break;
+                }
+            }
+            if (!ok)
+                break;
+        }
+    }
+
+    if (!ok)
+        return false;
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool Database::replaceManagers(const QVector<ManagerRow> &managers)
+{
+    if (!isOpen())
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("DELETE FROM managers"))) {
+        setError(query.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    QSqlQuery insert(db_);
+    insert.prepare(QStringLiteral(
+        "INSERT OR REPLACE INTO managers(id, created_at, fetched_at) VALUES (?, ?, ?)"));
+    const QString fetchedAt = nowIso();
+    for (const ManagerRow &manager : managers) {
+        insert.addBindValue(manager.id);
+        insert.addBindValue(dateOrNull(manager.createdAt));
+        insert.addBindValue(fetchedAt);
+        if (!insert.exec()) {
+            setError(insert.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool Database::replaceReference(const QString &table, const QVector<ReferenceRow> &rows)
+{
+    if (!isOpen() || !isReferenceTable(table))
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("DELETE FROM %1").arg(table))) {
+        setError(query.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    QSqlQuery insert(db_);
+    insert.prepare(QStringLiteral("INSERT OR REPLACE INTO %1(id, name) VALUES (?, ?)").arg(table));
+    for (const ReferenceRow &row : rows) {
+        insert.addBindValue(row.id);
+        insert.addBindValue(row.name);
+        if (!insert.exec()) {
+            setError(insert.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+QVector<UserRow> Database::selectedUsers(const QVector<qint64> &tagIds) const
+{
+    QVector<UserRow> result;
+    if (!isOpen() || tagIds.isEmpty())
+        return result;
+
+    QStringList ids;
+    ids.reserve(tagIds.size());
+    for (qint64 id : tagIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT DISTINCT u.id, u.created_at, u.updated_at, u.is_project, u.name, u.city, "
+        " u.birthday, u.sex, u.client_state_id, u.adv_source_id, u.create_source_id, "
+        " u.phone, u.email "
+        "FROM users u JOIN user_tags ut ON ut.user_id = u.id "
+        "WHERE ut.tag_id IN (%1) ORDER BY u.id")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql))
+        return result;
+
+    while (query.next()) {
+        UserRow row;
+        row.id = query.value(0).toLongLong();
+        row.createdAt = parseIsoDateTime(query.value(1).toString());
+        row.updatedAt = parseIsoDateTime(query.value(2).toString());
+        row.isProject = query.value(3).toInt() != 0;
+        row.name = query.value(4).toString();
+        row.city = query.value(5).toString();
+        row.birthday = query.value(6).toString();
+        row.sex = query.value(7).toString();
+        row.clientStateId = query.value(8).isNull() ? -1 : query.value(8).toInt();
+        row.advSourceId = query.value(9).isNull() ? -1 : query.value(9).toInt();
+        row.createSourceId = query.value(10).isNull() ? -1 : query.value(10).toInt();
+        row.phone = query.value(11).toString();
+        row.email = query.value(12).toString();
+        result.append(row);
+    }
+    return result;
+}
+
+QVector<UserRow> Database::allUsers() const
+{
+    QVector<UserRow> result;
+    if (!isOpen())
+        return result;
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT id, created_at, updated_at, is_project, name, city, birthday, sex, "
+        " client_state_id, adv_source_id, create_source_id, phone, email "
+        "FROM users ORDER BY id");
+    if (!query.exec(sql))
+        return result;
+
+    while (query.next()) {
+        UserRow row;
+        row.id = query.value(0).toLongLong();
+        row.createdAt = parseIsoDateTime(query.value(1).toString());
+        row.updatedAt = parseIsoDateTime(query.value(2).toString());
+        row.isProject = query.value(3).toInt() != 0;
+        row.name = query.value(4).toString();
+        row.city = query.value(5).toString();
+        row.birthday = query.value(6).toString();
+        row.sex = query.value(7).toString();
+        row.clientStateId = query.value(8).isNull() ? -1 : query.value(8).toInt();
+        row.advSourceId = query.value(9).isNull() ? -1 : query.value(9).toInt();
+        row.createSourceId = query.value(10).isNull() ? -1 : query.value(10).toInt();
+        row.phone = query.value(11).toString();
+        row.email = query.value(12).toString();
+        result.append(row);
+    }
+    return result;
+}
+
+UserRow Database::userById(qint64 id) const
+{
+    UserRow row;
+    if (!isOpen() || id <= 0)
+        return row;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT id, created_at, updated_at, is_project, name, city, birthday, sex, "
+        " client_state_id, adv_source_id, create_source_id, phone, email "
+        "FROM users WHERE id = ?"));
+    query.addBindValue(id);
+    if (!query.exec() || !query.next())
+        return row;
+
+    row.id = query.value(0).toLongLong();
+    row.createdAt = parseIsoDateTime(query.value(1).toString());
+    row.updatedAt = parseIsoDateTime(query.value(2).toString());
+    row.isProject = query.value(3).toInt() != 0;
+    row.name = query.value(4).toString();
+    row.city = query.value(5).toString();
+    row.birthday = query.value(6).toString();
+    row.sex = query.value(7).toString();
+    row.clientStateId = query.value(8).isNull() ? -1 : query.value(8).toInt();
+    row.advSourceId = query.value(9).isNull() ? -1 : query.value(9).toInt();
+    row.createSourceId = query.value(10).isNull() ? -1 : query.value(10).toInt();
+    row.phone = query.value(11).toString();
+    row.email = query.value(12).toString();
+    return row;
+}
+
+QHash<qint64, QVector<UserTag>> Database::tagsForUsers(const QVector<qint64> &userIds) const
+{
+    QHash<qint64, QVector<UserTag>> result;
+    if (!isOpen() || userIds.isEmpty())
+        return result;
+
+    const int chunkSize = 500;
+    for (int start = 0; start < userIds.size(); start += chunkSize) {
+        const int end = qMin(start + chunkSize, userIds.size());
+        QStringList ids;
+        ids.reserve(end - start);
+        for (int i = start; i < end; ++i)
+            ids.append(QString::number(userIds.at(i)));
+
+        QSqlQuery query(db_);
+        const QString sql = QStringLiteral(
+            "SELECT ut.user_id, t.id, t.name FROM user_tags ut "
+            "JOIN tags t ON t.id = ut.tag_id "
+            "WHERE ut.user_id IN (%1) ORDER BY t.name")
+                                .arg(ids.join(QLatin1Char(',')));
+        if (!query.exec(sql))
+            continue;
+
+        while (query.next()) {
+            const qint64 userId = query.value(0).toLongLong();
+            UserTag tag;
+            tag.id = query.value(1).toLongLong();
+            tag.name = query.value(2).toString();
+            result[userId].append(tag);
+        }
+    }
+    return result;
+}
+
+QHash<qint64, QString> Database::referenceMap(const QString &table) const
+{
+    QHash<qint64, QString> result;
+    if (!isOpen() || !isReferenceTable(table))
+        return result;
+
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT id, name FROM %1").arg(table)))
+        return result;
+    while (query.next())
+        result.insert(query.value(0).toLongLong(), query.value(1).toString());
+    return result;
+}
+
+QVector<NoteRow> Database::notesForUser(qint64 userId) const
+{
+    QVector<NoteRow> result;
+    if (!isOpen() || userId <= 0)
+        return result;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT id, user_id, author, body, created_at, updated_at "
+        "FROM participant_notes WHERE user_id = ? "
+        "ORDER BY created_at DESC, id DESC"));
+    query.addBindValue(userId);
+    if (!query.exec())
+        return result;
+
+    while (query.next()) {
+        NoteRow note;
+        note.id = query.value(0).toLongLong();
+        note.userId = query.value(1).toLongLong();
+        note.author = query.value(2).toString();
+        note.body = query.value(3).toString();
+        note.createdAt = parseIsoDateTime(query.value(4).toString());
+        note.updatedAt = parseIsoDateTime(query.value(5).toString());
+        result.append(note);
+    }
+    return result;
+}
+
+QHash<qint64, int> Database::noteCounts() const
+{
+    QHash<qint64, int> result;
+    if (!isOpen())
+        return result;
+
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral(
+            "SELECT user_id, COUNT(*) FROM participant_notes GROUP BY user_id")))
+        return result;
+
+    while (query.next())
+        result.insert(query.value(0).toLongLong(), query.value(1).toInt());
+    return result;
+}
+
+NoteRow Database::noteById(qint64 noteId) const
+{
+    NoteRow note;
+    if (!isOpen() || noteId <= 0)
+        return note;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT id, user_id, author, body, created_at, updated_at "
+        "FROM participant_notes WHERE id = ?"));
+    query.addBindValue(noteId);
+    if (!query.exec() || !query.next())
+        return note;
+
+    note.id = query.value(0).toLongLong();
+    note.userId = query.value(1).toLongLong();
+    note.author = query.value(2).toString();
+    note.body = query.value(3).toString();
+    note.createdAt = parseIsoDateTime(query.value(4).toString());
+    note.updatedAt = parseIsoDateTime(query.value(5).toString());
+    return note;
+}
+
+bool Database::addNote(qint64 userId, const QString &author, const QString &body, NoteRow *created)
+{
+    if (!isOpen() || userId <= 0 || body.trimmed().isEmpty())
+        return false;
+
+    const QString timestamp = nowIso();
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT INTO participant_notes(user_id, author, body, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)"));
+    query.addBindValue(userId);
+    query.addBindValue(author.isEmpty() ? QStringLiteral("Куратор") : author);
+    query.addBindValue(body.trimmed());
+    query.addBindValue(timestamp);
+    query.addBindValue(timestamp);
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+
+    if (created) {
+        created->id = query.lastInsertId().toLongLong();
+        created->userId = userId;
+        created->author = author.isEmpty() ? QStringLiteral("Куратор") : author;
+        created->body = body.trimmed();
+        created->createdAt = parseIsoDateTime(timestamp);
+        created->updatedAt = created->createdAt;
+    }
+    return true;
+}
+
+bool Database::updateNote(qint64 noteId, const QString &body)
+{
+    if (!isOpen() || noteId <= 0 || body.trimmed().isEmpty())
+        return false;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "UPDATE participant_notes SET body = ?, updated_at = ? WHERE id = ?"));
+    query.addBindValue(body.trimmed());
+    query.addBindValue(nowIso());
+    query.addBindValue(noteId);
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+bool Database::deleteNote(qint64 noteId)
+{
+    if (!isOpen() || noteId <= 0)
+        return false;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral("DELETE FROM participant_notes WHERE id = ?"));
+    query.addBindValue(noteId);
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+QVector<QDate> Database::createdDatesForTags(const QVector<qint64> &tagIds) const
+{
+    QVector<QDate> result;
+    if (!isOpen() || tagIds.isEmpty())
+        return result;
+
+    QStringList ids;
+    ids.reserve(tagIds.size());
+    for (qint64 id : tagIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT DISTINCT u.created_at FROM users u "
+        "JOIN user_tags ut ON ut.user_id = u.id "
+        "WHERE ut.tag_id IN (%1) AND u.created_at IS NOT NULL")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql))
+        return result;
+
+    while (query.next()) {
+        const QDate day = parseIsoDate(query.value(0).toString());
+        if (day.isValid())
+            result.append(day);
+    }
+    return result;
+}
+
+QVector<QDate> Database::allUserCreatedDates() const
+{
+    QVector<QDate> result;
+    if (!isOpen())
+        return result;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT created_at FROM users WHERE created_at IS NOT NULL")))
+        return result;
+    while (query.next()) {
+        const QDate day = parseIsoDate(query.value(0).toString());
+        if (day.isValid())
+            result.append(day);
+    }
+    return result;
+}
+
+QVector<QDate> Database::projectCreatedDates() const
+{
+    QVector<QDate> result;
+    if (!isOpen())
+        return result;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral(
+            "SELECT created_at FROM users WHERE is_project = 1 AND created_at IS NOT NULL")))
+        return result;
+    while (query.next()) {
+        const QDate day = parseIsoDate(query.value(0).toString());
+        if (day.isValid())
+            result.append(day);
+    }
+    return result;
+}
+
+QVector<QDate> Database::managerCreatedDates() const
+{
+    QVector<QDate> result;
+    if (!isOpen())
+        return result;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT created_at FROM managers WHERE created_at IS NOT NULL")))
+        return result;
+    while (query.next()) {
+        const QDate day = parseIsoDate(query.value(0).toString());
+        if (day.isValid())
+            result.append(day);
+    }
+    return result;
+}
+
+bool Database::upsertSnapshot(const SnapshotRow &row)
+{
+    if (!isOpen() || !row.date.isValid())
+        return false;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT INTO snapshots"
+        "(snapshot_date, taken_at, project_users, total_users, volunteers, source) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(snapshot_date) DO UPDATE SET "
+        "taken_at = excluded.taken_at, project_users = excluded.project_users, "
+        "total_users = excluded.total_users, volunteers = excluded.volunteers, "
+        "source = excluded.source"));
+    query.addBindValue(row.date.toString(Qt::ISODate));
+    query.addBindValue(row.takenAt.isValid() ? toIsoDateTime(row.takenAt) : nowIso());
+    query.addBindValue(row.projectUsers);
+    query.addBindValue(row.totalUsers);
+    query.addBindValue(row.volunteers);
+    query.addBindValue(row.source.isEmpty() ? QStringLiteral("live") : row.source);
+    if (!query.exec()) {
+        setError(query.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool Database::insertSnapshots(const QVector<SnapshotRow> &rows)
+{
+    if (!isOpen() || rows.isEmpty())
+        return true;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO snapshots"
+        "(snapshot_date, taken_at, project_users, total_users, volunteers, source) "
+        "VALUES (?, ?, ?, ?, ?, ?)"));
+    for (const SnapshotRow &row : rows) {
+        if (!row.date.isValid())
+            continue;
+        query.addBindValue(row.date.toString(Qt::ISODate));
+        query.addBindValue(row.takenAt.isValid() ? toIsoDateTime(row.takenAt) : nowIso());
+        query.addBindValue(row.projectUsers);
+        query.addBindValue(row.totalUsers);
+        query.addBindValue(row.volunteers);
+        query.addBindValue(row.source.isEmpty() ? QStringLiteral("backfill") : row.source);
+        if (!query.exec()) {
+            setError(query.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool Database::latestSnapshot(SnapshotRow *row) const
+{
+    if (!isOpen())
+        return false;
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT * FROM snapshots ORDER BY snapshot_date DESC LIMIT 1")))
+        return false;
+    if (!query.next())
+        return false;
+
+    if (row) {
+        row->date = parseIsoDate(query.value(QStringLiteral("snapshot_date")).toString());
+        row->takenAt = parseIsoDateTime(query.value(QStringLiteral("taken_at")).toString());
+        row->projectUsers = query.value(QStringLiteral("project_users")).toInt();
+        row->totalUsers = query.value(QStringLiteral("total_users")).toInt();
+        row->volunteers = query.value(QStringLiteral("volunteers")).toInt();
+        row->source = query.value(QStringLiteral("source")).toString();
+    }
+    return true;
+}
+
+bool Database::snapshotBefore(const QDate &day, SnapshotRow *row) const
+{
+    if (!isOpen() || !day.isValid())
+        return false;
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT * FROM snapshots WHERE snapshot_date < ? "
+        "ORDER BY snapshot_date DESC LIMIT 1"));
+    query.addBindValue(day.toString(Qt::ISODate));
+    if (!query.exec() || !query.next())
+        return false;
+
+    if (row) {
+        row->date = parseIsoDate(query.value(QStringLiteral("snapshot_date")).toString());
+        row->takenAt = parseIsoDateTime(query.value(QStringLiteral("taken_at")).toString());
+        row->projectUsers = query.value(QStringLiteral("project_users")).toInt();
+        row->totalUsers = query.value(QStringLiteral("total_users")).toInt();
+        row->volunteers = query.value(QStringLiteral("volunteers")).toInt();
+        row->source = query.value(QStringLiteral("source")).toString();
+    }
+    return true;
+}
+
+QVector<SnapshotRow> Database::snapshots(const QDate &start, const QDate &end) const
+{
+    QVector<SnapshotRow> result;
+    if (!isOpen() || !start.isValid() || !end.isValid())
+        return result;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT * FROM snapshots WHERE snapshot_date BETWEEN ? AND ? "
+        "ORDER BY snapshot_date ASC"));
+    query.addBindValue(start.toString(Qt::ISODate));
+    query.addBindValue(end.toString(Qt::ISODate));
+    if (!query.exec())
+        return result;
+
+    while (query.next()) {
+        SnapshotRow row;
+        row.date = parseIsoDate(query.value(QStringLiteral("snapshot_date")).toString());
+        row.takenAt = parseIsoDateTime(query.value(QStringLiteral("taken_at")).toString());
+        row.projectUsers = query.value(QStringLiteral("project_users")).toInt();
+        row.totalUsers = query.value(QStringLiteral("total_users")).toInt();
+        row.volunteers = query.value(QStringLiteral("volunteers")).toInt();
+        row.source = query.value(QStringLiteral("source")).toString();
+        result.append(row);
+    }
+    return result;
+}
+
+QDate Database::minSnapshotDate() const
+{
+    if (!isOpen())
+        return {};
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral("SELECT MIN(snapshot_date) FROM snapshots")) || !query.next())
+        return {};
+    return parseIsoDate(query.value(0).toString());
+}

@@ -1,0 +1,537 @@
+#include "crmclient.h"
+
+#include <QDebug>
+#include <QEventLoop>
+#include <QJsonParseError>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QRandomGenerator>
+#include <QScopedPointer>
+#include <QSet>
+#include <QThread>
+#include <QUrlQuery>
+
+namespace {
+
+constexpr int kPageLimit = 500;
+constexpr int kMaxPages = 100;
+constexpr int kRequestTimeoutMs = 30000;
+constexpr int kAttempts = 3;
+
+int intValue(const QJsonValue &value, int fallback = -1)
+{
+    bool ok = false;
+    const int parsed = value.toVariant().toInt(&ok);
+    return ok ? parsed : fallback;
+}
+
+QString textValue(const QJsonValue &value)
+{
+    if (value.isString())
+        return value.toString();
+    if (value.isDouble())
+        return QString::number(value.toDouble(), 'g', 15);
+    if (value.isBool())
+        return value.toBool() ? QStringLiteral("1") : QStringLiteral("0");
+    return {};
+}
+
+}
+
+CrmClient::CrmClient(SyncConfig config)
+    : config_(std::move(config))
+{
+}
+
+QUrl CrmClient::withParams(const QString &base, const QList<QPair<QString, QString>> &params)
+{
+    QUrl url(base);
+    if (params.isEmpty())
+        return url;
+    QUrlQuery query(url);
+    for (const auto &param : params)
+        query.addQueryItem(param.first, param.second);
+    url.setQuery(query);
+    return url;
+}
+
+QJsonArray CrmClient::extractItems(const QJsonDocument &document,
+                                   const QStringList &keys,
+                                   qint64 *total)
+{
+    if (document.isArray())
+        return document.array();
+    if (!document.isObject())
+        return {};
+
+    const QJsonObject root = document.object();
+
+    if (total) {
+        qint64 value = -1;
+        const QJsonValue statsValue = root.value(QStringLiteral("stats"));
+        if (statsValue.isObject()) {
+            const QJsonObject stats = statsValue.toObject();
+            for (const QString &key : {QStringLiteral("totalItems"), QStringLiteral("total")}) {
+                const QJsonValue candidate = stats.value(key);
+                if (candidate.isDouble() || candidate.isString()) {
+                    value = candidate.toVariant().toLongLong();
+                    break;
+                }
+            }
+        }
+        if (value < 0) {
+            for (const QString &key : {QStringLiteral("totalItems"), QStringLiteral("total")}) {
+                const QJsonValue candidate = root.value(key);
+                if (candidate.isDouble() || candidate.isString()) {
+                    value = candidate.toVariant().toLongLong();
+                    break;
+                }
+            }
+        }
+        *total = value;
+    }
+
+    for (const QString &key : keys) {
+        const QJsonValue value = root.value(key);
+        if (value.isArray())
+            return value.toArray();
+    }
+
+    for (auto it = root.begin(); it != root.end(); ++it) {
+        if (it.value().isArray())
+            return it.value().toArray();
+    }
+    return {};
+}
+
+QString CrmClient::responseError(const QJsonDocument &document, const QString &fallback)
+{
+    auto readObject = [](const QJsonObject &object) -> QString {
+        for (const QString &key : {QStringLiteral("message"), QStringLiteral("error"),
+                                   QStringLiteral("detail"), QStringLiteral("description")}) {
+            const QJsonValue value = object.value(key);
+            if (value.isString() && !value.toString().trimmed().isEmpty())
+                return value.toString().trimmed();
+        }
+        return {};
+    };
+
+    if (document.isObject()) {
+        const QString message = readObject(document.object());
+        if (!message.isEmpty())
+            return message;
+    } else if (document.isArray() && !document.array().isEmpty()) {
+        const QJsonValue first = document.array().first();
+        if (first.isObject()) {
+            const QString message = readObject(first.toObject());
+            if (!message.isEmpty())
+                return message;
+        }
+    }
+    return fallback;
+}
+
+CrmClient::Response CrmClient::sendOnce(const QByteArray &verb,
+                                        const QUrl &url,
+                                        const QJsonDocument *body,
+                                        bool withToken,
+                                        QString *authError)
+{
+    Response response;
+
+    if (withToken) {
+        QString tokenError;
+        if (!ensureToken(&tokenError)) {
+            response.error = tokenError;
+            if (authError)
+                *authError = tokenError;
+            return response;
+        }
+    }
+
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("DigitalDashboard/1.0"));
+    request.setTransferTimeout(kRequestTimeoutMs);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    if (withToken)
+        request.setRawHeader("x-access-token", token_.toUtf8());
+
+    QScopedPointer<QNetworkReply> reply;
+    const QByteArray payload = body ? body->toJson(QJsonDocument::Compact) : QByteArray();
+
+    if (verb == "GET")
+        reply.reset(manager_.get(request));
+    else if (verb == "POST")
+        reply.reset(manager_.post(request, payload));
+    else if (verb == "DELETE")
+        reply.reset(manager_.deleteResource(request));
+    else {
+        response.error = QStringLiteral("Неподдерживаемый HTTP-метод: %1").arg(QString::fromLatin1(verb));
+        return response;
+    }
+
+    if (!reply) {
+        response.error = QStringLiteral("Не удалось создать сетевой запрос.");
+        return response;
+    }
+
+    QEventLoop loop;
+    QObject::connect(reply.data(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    if (!reply->isFinished())
+        loop.exec();
+
+    response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray data = reply->readAll();
+
+    if (!data.isEmpty()) {
+        QJsonParseError parseError;
+        response.json = QJsonDocument::fromJson(data, &parseError);
+        if (parseError.error != QJsonParseError::NoError
+            && (response.status == 0
+                || (response.status >= 200 && response.status < 300))) {
+            response.error = QStringLiteral("CRM вернула некорректный JSON: %1")
+                                 .arg(parseError.errorString());
+        }
+    }
+
+    if (response.status == 0) {
+        response.error = reply->errorString();
+        if (response.error.trimmed().isEmpty())
+            response.error = QStringLiteral("Нет ответа от CRM.");
+        return response;
+    }
+
+    const bool httpOk = response.status >= 200 && response.status < 300;
+    if (!httpOk) {
+        response.error = responseError(
+            response.json,
+            QStringLiteral("CRM отклонила запрос (HTTP %1)").arg(response.status));
+    }
+
+    response.ok = httpOk && response.error.isEmpty();
+    return response;
+}
+
+CrmClient::Response CrmClient::perform(const QByteArray &verb,
+                                       const QUrl &url,
+                                       const QJsonDocument *body,
+                                       bool withToken)
+{
+    Response last;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        Response response = sendOnce(verb, url, body, withToken, nullptr);
+
+        if (response.ok)
+            return response;
+
+        if (withToken && response.status == 401) {
+            token_.clear();
+            expiresAt_ = {};
+            QString error;
+            if (!authenticate(&error)) {
+                response.error = error;
+                return response;
+            }
+            continue;
+        }
+
+        const bool retryable = response.status == 0 || response.status == 429
+            || response.status >= 500;
+        if (!retryable || attempt == kAttempts - 1)
+            return response;
+
+        const int delay = 500 * (1 << attempt) + QRandomGenerator::global()->bounded(300);
+        QThread::msleep(static_cast<unsigned long>(delay));
+        last = response;
+    }
+    last.error = QStringLiteral("Не удалось выполнить запрос к CRM.");
+    return last;
+}
+
+bool CrmClient::authenticate(QString *error)
+{
+    if (config_.apiKey.trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("API-ключ не задан. Укажите его в настройках.");
+        return false;
+    }
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("apiKey"), config_.apiKey);
+    const QJsonDocument document(payload);
+
+    const Response response = perform(QByteArrayLiteral("POST"),
+                                      QUrl(config_.authUrl),
+                                      &document,
+                                      false);
+    if (!response.ok) {
+        if (error)
+            *error = QStringLiteral("Ошибка авторизации в CRM: %1").arg(response.error);
+        return false;
+    }
+
+    const QJsonObject root = response.json.object();
+    QString token = root.value(QStringLiteral("accessToken")).toString();
+    if (token.isEmpty())
+        token = root.value(QStringLiteral("token")).toString();
+    if (token.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("CRM не вернула accessToken.");
+        return false;
+    }
+
+    token_ = token;
+    expiresAt_ = parseIsoDateTime(root.value(QStringLiteral("expiresAt")).toVariant().toString());
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    if (!expiresAt_.isValid() || expiresAt_ <= now)
+        expiresAt_ = now.addSecs(3600);
+
+    qInfo().noquote() << "CRM: авторизация успешна";
+    return true;
+}
+
+bool CrmClient::ensureToken(QString *error)
+{
+    if (config_.apiKey.trimmed().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("API-ключ не задан. Укажите его в настройках.");
+        return false;
+    }
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    if (token_.isEmpty() || !expiresAt_.isValid() || now >= expiresAt_.addSecs(-60))
+        return authenticate(error);
+    return true;
+}
+
+bool CrmClient::fetchPages(const QString &base,
+                           const QStringList &keys,
+                           const QList<QPair<QString, QString>> &extra,
+                           const QString &label,
+                           const std::function<void(const QJsonObject &)> &parse,
+                           QString *error,
+                           const ProgressFn &progress,
+                           int *loaded)
+{
+    QSet<qint64> seenIds;
+    qint64 total = -1;
+    int page = 0;
+    int loadedCount = 0;
+
+    while (page < kMaxPages) {
+        QList<QPair<QString, QString>> params = extra;
+        params.append(qMakePair(QStringLiteral("limit"), QString::number(kPageLimit)));
+        params.append(qMakePair(QStringLiteral("offset"),
+                                QString::number(static_cast<qint64>(page) * kPageLimit)));
+
+        const Response response = perform(QByteArrayLiteral("GET"),
+                                          withParams(base, params),
+                                          nullptr,
+                                          true);
+        if (!response.ok) {
+            if (error)
+                *error = response.error;
+            return false;
+        }
+
+        qint64 pageTotal = -1;
+        const QJsonArray items = extractItems(response.json, keys, &pageTotal);
+        if (page == 0)
+            total = pageTotal;
+
+        if (items.isEmpty())
+            break;
+
+        int newItems = 0;
+        for (const QJsonValue &value : items) {
+            if (!value.isObject())
+                continue;
+            const QJsonObject object = value.toObject();
+            const qint64 id = object.value(QStringLiteral("id")).toVariant().toLongLong();
+            if (id > 0) {
+                if (seenIds.contains(id))
+                    continue;
+                seenIds.insert(id);
+            }
+            parse(object);
+            ++newItems;
+        }
+        loadedCount += newItems;
+
+        const qint64 totalPages = total > 0
+            ? (total + kPageLimit - 1) / kPageLimit
+            : -1;
+        if (progress) {
+            const int percent = totalPages > 0
+                ? qMin(100, static_cast<int>(((page + 1) * 100) / totalPages))
+                : -1;
+            const QString message = totalPages > 0
+                ? QStringLiteral("%1: страница %2 из %3").arg(label).arg(page + 1).arg(totalPages)
+                : QStringLiteral("%1: страница %2").arg(label).arg(page + 1);
+            progress(message, percent);
+        }
+
+        if (page > 0 && newItems == 0)
+            break;
+
+        ++page;
+        if (totalPages > 0 && page >= totalPages)
+            break;
+        if (totalPages < 0 && items.size() < kPageLimit)
+            break;
+    }
+
+    if (loaded)
+        *loaded = loadedCount;
+    qInfo().noquote() << label << ": загружено записей" << loadedCount;
+    return true;
+}
+
+UserRow CrmClient::parseUser(const QJsonObject &object)
+{
+    UserRow user;
+    user.id = object.value(QStringLiteral("id")).toVariant().toLongLong();
+    if (user.id <= 0)
+        return user;
+
+    user.createdAt = parseIsoDateTime(object.value(QStringLiteral("createdAt")).toString());
+    user.updatedAt = parseIsoDateTime(object.value(QStringLiteral("updatedAt")).toString());
+    user.name = object.value(QStringLiteral("name")).toString();
+    user.phone = object.value(QStringLiteral("phone")).toString();
+    user.email = object.value(QStringLiteral("email")).toString();
+    user.clientStateId = intValue(object.value(QStringLiteral("clientStateId")));
+    user.advSourceId = intValue(object.value(QStringLiteral("advSourceId")));
+    user.createSourceId = intValue(object.value(QStringLiteral("createSourceId")));
+
+    const QJsonArray tags = object.value(QStringLiteral("tags")).toArray();
+    for (const QJsonValue &value : tags) {
+        if (!value.isObject())
+            continue;
+        const QJsonObject tagObject = value.toObject();
+        UserTag tag;
+        tag.id = tagObject.value(QStringLiteral("id")).toVariant().toLongLong();
+        tag.name = tagObject.value(QStringLiteral("name")).toString();
+        if (tag.id > 0)
+            user.tags.append(tag);
+    }
+
+    const QJsonArray attributes = object.value(QStringLiteral("attributes")).toArray();
+    for (const QJsonValue &value : attributes) {
+        if (!value.isObject())
+            continue;
+        const QJsonObject attribute = value.toObject();
+        QString key = attribute.value(QStringLiteral("attributeAlias")).toString();
+        if (key.isEmpty())
+            key = attribute.value(QStringLiteral("attributeName")).toString();
+
+        QJsonValue attributeValue = attribute.value(QStringLiteral("value"));
+        if (attributeValue.isUndefined() || attributeValue.isNull())
+            attributeValue = attribute.value(QStringLiteral("valueId"));
+        const QString text = textValue(attributeValue);
+
+        if (key == QLatin1String("city"))
+            user.city = text;
+        else if (key == QLatin1String("birthday"))
+            user.birthday = text;
+        else if (key == QLatin1String("sex"))
+            user.sex = text;
+    }
+
+    return user;
+}
+
+ManagerRow CrmClient::parseManager(const QJsonObject &object)
+{
+    ManagerRow manager;
+    manager.id = object.value(QStringLiteral("id")).toVariant().toLongLong();
+    manager.createdAt = parseIsoDateTime(object.value(QStringLiteral("createdAt")).toString());
+    return manager;
+}
+
+bool CrmClient::fetchUsers(const QDateTime &since,
+                           QVector<UserRow> *users,
+                           QString *error,
+                           const ProgressFn &progress)
+{
+    if (!users)
+        return false;
+
+    QList<QPair<QString, QString>> extra;
+    if (since.isValid()) {
+        extra.append(qMakePair(QStringLiteral("updatedAt"), toIsoDateTime(since)));
+        extra.append(qMakePair(QStringLiteral("updatedAt"),
+                               toIsoDateTime(QDateTime::currentDateTimeUtc())));
+    }
+
+    int loaded = 0;
+    return fetchPages(
+        config_.usersUrl,
+        {QStringLiteral("users"), QStringLiteral("data"), QStringLiteral("items")},
+        extra,
+        QStringLiteral("Загрузка пользователей"),
+        [users](const QJsonObject &object) {
+            const UserRow user = parseUser(object);
+            if (user.id > 0)
+                users->append(user);
+        },
+        error,
+        progress,
+        &loaded);
+}
+
+bool CrmClient::fetchManagers(QVector<ManagerRow> *managers,
+                              QString *error,
+                              const ProgressFn &progress)
+{
+    if (!managers)
+        return false;
+
+    int loaded = 0;
+    return fetchPages(
+        config_.managersUrl,
+        {QStringLiteral("managers"), QStringLiteral("data"), QStringLiteral("items")},
+        {},
+        QStringLiteral("Загрузка волонтёров"),
+        [managers](const QJsonObject &object) {
+            const ManagerRow manager = parseManager(object);
+            if (manager.id > 0)
+                managers->append(manager);
+        },
+        error,
+        progress,
+        &loaded);
+}
+
+bool CrmClient::fetchReference(const QString &path,
+                               QVector<ReferenceRow> *rows,
+                               QString *error)
+{
+    if (!rows)
+        return false;
+
+    const Response response = perform(QByteArrayLiteral("GET"),
+                                      withParams(config_.companyApi + path, {}),
+                                      nullptr,
+                                      true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+
+    const QJsonArray items = extractItems(response.json,
+                                          {QStringLiteral("items"), QStringLiteral("data")});
+    for (const QJsonValue &value : items) {
+        if (!value.isObject())
+            continue;
+        const QJsonObject object = value.toObject();
+        ReferenceRow row;
+        row.id = object.value(QStringLiteral("id")).toVariant().toLongLong();
+        row.name = object.value(QStringLiteral("name")).toString();
+        if (row.id > 0)
+            rows->append(row);
+    }
+    return true;
+}

@@ -1,0 +1,75 @@
+#pragma once
+
+#include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QString>
+#include <QUrl>
+#include <QVector>
+
+#include <functional>
+
+#include "types.h"
+
+class CrmClient
+{
+public:
+    using ProgressFn = std::function<void(const QString &message, int percent)>;
+
+    explicit CrmClient(SyncConfig config);
+
+    bool authenticate(QString *error = nullptr);
+    bool fetchUsers(const QDateTime &since,
+                    QVector<UserRow> *users,
+                    QString *error = nullptr,
+                    const ProgressFn &progress = {});
+    bool fetchManagers(QVector<ManagerRow> *managers,
+                       QString *error = nullptr,
+                       const ProgressFn &progress = {});
+    bool fetchReference(const QString &path,
+                        QVector<ReferenceRow> *rows,
+                        QString *error = nullptr);
+
+private:
+    struct Response
+    {
+        bool ok = false;
+        int status = 0;
+        QJsonDocument json;
+        QString error;
+    };
+
+    bool ensureToken(QString *error);
+    Response perform(const QByteArray &verb,
+                     const QUrl &url,
+                     const QJsonDocument *body,
+                     bool withToken);
+    Response sendOnce(const QByteArray &verb,
+                      const QUrl &url,
+                      const QJsonDocument *body,
+                      bool withToken,
+                      QString *authError);
+    bool fetchPages(const QString &base,
+                    const QStringList &keys,
+                    const QList<QPair<QString, QString>> &extra,
+                    const QString &label,
+                    const std::function<void(const QJsonObject &)> &parse,
+                    QString *error,
+                    const ProgressFn &progress,
+                    int *loaded);
+
+    static QUrl withParams(const QString &base, const QList<QPair<QString, QString>> &params);
+    static QJsonArray extractItems(const QJsonDocument &document,
+                                   const QStringList &keys,
+                                   qint64 *total = nullptr);
+    static QString responseError(const QJsonDocument &document, const QString &fallback);
+    static UserRow parseUser(const QJsonObject &object);
+    static ManagerRow parseManager(const QJsonObject &object);
+
+    SyncConfig config_;
+    QNetworkAccessManager manager_;
+    QString token_;
+    QDateTime expiresAt_;
+};

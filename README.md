@@ -1,0 +1,75 @@
+# Digital Dashboard
+
+Локальное приложение на Qt 6 / QML для проекта «Цифровой наставник». Загружает пользователей из CRM «МойКласс» в SQLite и показывает дашборд, участников и настройки без браузера и сервера.
+
+![Дашборд](docs/dashboard.png)
+
+## Возможности
+
+- Метрики, график динамики и выбор активностей проекта.
+- Поиск по ФИО, телефону, email, городу и тегам: слова в любом порядке, инициалы, подсветка.
+- Карточка участника с контактами, профилем, тегами и локальными заметками.
+- Экспорт в CSV, тёмная и светлая темы.
+- Фоновая синхронизация с CRM, локальная история и статус данных.
+
+## Требования
+
+- Qt 6.8+ с модулями Quick, Quick Controls 2, Network, Sql, Svg, Concurrent.
+- CMake 3.21+, компилятор с C++20.
+- Linux: g++ и Ninja.
+- Windows: Visual Studio 2022 x64 и Qt для MSVC 2022 x64.
+- Драйвер SQLite для Qt.
+
+## Сборка
+
+Linux:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/digital-dashboard
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\packaging\build-windows.ps1 -QtDir C:\Qt\6.12.1\msvc2022_64
+dist\digital-dashboard.exe
+```
+
+## Первый запуск
+
+1. Откройте **Настройки** и укажите API-ключ «МойКласс».
+2. При необходимости измените префикс тегов проекта.
+3. Нажмите **Сохранить**, затем **Синхронизировать сейчас**.
+
+Настройки и база:
+
+- Linux: `~/.config/DigitalMentor/DigitalDashboard.ini`, `~/.local/share/DigitalMentor/DigitalDashboard/dashboard.db`
+- Windows: `%APPDATA%\DigitalMentor\DigitalDashboard.ini`, `%LOCALAPPDATA%\DigitalMentor\DigitalDashboard\dashboard.db`
+
+API-ключ хранится локально в открытом виде. На Unix файлы создаются с правами только для владельца.
+
+## CLI
+
+```text
+--sync [--full]     синхронизация без GUI
+--export-csv FILE   экспорт участников
+--search TEXT       открыть поиск
+--all-users         искать по всей CRM
+--help              справка
+```
+
+## Разработка
+
+Мок CRM для локальной проверки:
+
+```bash
+python3 tools/mock_crm.py --port 8899 --users 1205
+```
+
+Переменные окружения `DD_*` переопределяют настройки приложения.
+
+## Лицензия
+
+WTFPL Version 2. См. [LICENSE](LICENSE).

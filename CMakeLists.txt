@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(DigitalDashboard VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS
+    Core
+    Gui
+    Quick
+    QuickControls2
+    Network
+    Sql
+    Svg
+    Concurrent
+)
+
+qt_standard_project_setup(REQUIRES 6.8)
+if(QT_KNOWN_POLICY_QTP0004)
+    qt_policy(SET QTP0004 NEW)
+endif()
+
+qt_add_executable(digital-dashboard
+    src/main.cpp
+    src/types.h
+    src/appsettings.h
+    src/appsettings.cpp
+    src/database.h
+    src/database.cpp
+    src/crmclient.h
+    src/crmclient.cpp
+    src/syncengine.h
+    src/syncengine.cpp
+    src/syncservice.h
+    src/syncservice.cpp
+    src/models.h
+    src/models.cpp
+    src/controller.h
+    src/controller.cpp
+)
+
+if(WIN32)
+    set(DIGITAL_DASHBOARD_ICON "${CMAKE_CURRENT_SOURCE_DIR}/packaging/app.ico")
+    configure_file(packaging/app.rc.in "${CMAKE_CURRENT_BINARY_DIR}/app.rc" @ONLY)
+    target_sources(digital-dashboard PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/app.rc" PROPERTIES LANGUAGE RC)
+    set_target_properties(digital-dashboard PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
+
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt_add_qml_module(digital-dashboard
+    URI DigitalDashboard
+    VERSION 1.0
+    QML_FILES
+        qml/Main.qml
+        qml/Theme.qml
+        qml/AppButton.qml
+        qml/AppTextField.qml
+        qml/Card.qml
+        qml/PillButton.qml
+        qml/StatCard.qml
+        qml/StatusChip.qml
+        qml/Sidebar.qml
+        qml/Toast.qml
+        qml/LineChart.qml
+        qml/BarChart.qml
+        qml/DashboardPage.qml
+        qml/ParticipantsPage.qml
+        qml/SettingsPage.qml
+    RESOURCES
+        qml/assets/dashboard.svg
+        qml/assets/participants.svg
+        qml/assets/settings.svg
+        qml/assets/refresh.svg
+        qml/assets/search.svg
+        qml/assets/download.svg
+        qml/assets/plus.svg
+        qml/assets/close.svg
+        qml/assets/logo.svg
+)
+
+target_link_libraries(digital-dashboard PRIVATE
+    Qt6::Quick
+    Qt6::QuickControls2
+    Qt6::Network
+    Qt6::Sql
+    Qt6::Svg
+    Qt6::Concurrent
+)
+
+install(TARGETS digital-dashboard
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+if(WIN32)
+    qt_generate_deploy_app_script(
+        TARGET digital-dashboard
+        OUTPUT_SCRIPT deploy_script
+        NO_UNSUPPORTED_PLATFORM_ERROR
+    )
+    install(SCRIPT ${deploy_script})
+endif()
