@@ -13,7 +13,6 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     QuickControls2
     Network
     Sql
-    Svg
     Concurrent
 )
 
@@ -71,15 +70,15 @@ qt_add_qml_module(digital-dashboard
         qml/ParticipantsPage.qml
         qml/SettingsPage.qml
     RESOURCES
-        qml/assets/dashboard.svg
-        qml/assets/participants.svg
-        qml/assets/settings.svg
-        qml/assets/refresh.svg
-        qml/assets/search.svg
-        qml/assets/download.svg
-        qml/assets/plus.svg
-        qml/assets/close.svg
-        qml/assets/logo.svg
+        qml/assets/dashboard.png
+        qml/assets/participants.png
+        qml/assets/settings.png
+        qml/assets/refresh.png
+        qml/assets/search.png
+        qml/assets/download.png
+        qml/assets/plus.png
+        qml/assets/close.png
+        qml/assets/logo.png
 )
 
 target_link_libraries(digital-dashboard PRIVATE
@@ -87,7 +86,6 @@ target_link_libraries(digital-dashboard PRIVATE
     Qt6::QuickControls2
     Qt6::Network
     Qt6::Sql
-    Qt6::Svg
     Qt6::Concurrent
 )
 

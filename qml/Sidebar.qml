@@ -30,7 +30,7 @@ Rectangle {
             spacing: 10
 
             Image {
-                source: "assets/logo.svg"
+                source: "assets/logo.png"
                 sourceSize.width: 38
                 sourceSize.height: 38
                 width: 38
@@ -68,9 +68,9 @@ Rectangle {
 
             Repeater {
                 model: [
-                    { label: "Дашборд", icon: "assets/dashboard.svg" },
-                    { label: "Участники", icon: "assets/participants.svg" },
-                    { label: "Настройки", icon: "assets/settings.svg" }
+                    { label: "Дашборд", icon: "assets/dashboard.png" },
+                    { label: "Участники", icon: "assets/participants.png" },
+                    { label: "Настройки", icon: "assets/settings.png" }
                 ]
 
                 Rectangle {

@@ -42,7 +42,7 @@ jobs:
         with:
           version: "6.8.3"
           arch: ${{ matrix.qt_arch }}
-          modules: "qtsvg"
+          setup-python: false
           cache: true
 
       - name: Install Linux dependencies

@@ -14,7 +14,7 @@
 
 ## Требования
 
-- Qt 6.8+ с модулями Quick, Quick Controls 2, Network, Sql, Svg, Concurrent.
+- Qt 6.8+ с модулями Quick, Quick Controls 2, Network, Sql, Concurrent.
 - CMake 3.21+, компилятор с C++20.
 - Linux: g++ и Ninja.
 - Windows: Visual Studio 2022 x64 и Qt для MSVC 2022 x64.
