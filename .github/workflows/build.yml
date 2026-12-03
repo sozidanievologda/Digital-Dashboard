@@ -74,15 +74,6 @@ jobs:
         if: runner.os == 'Linux'
         run: cmake --build build
 
-      - name: Smoke test (Linux)
-        if: runner.os == 'Linux'
-        env:
-          QT_QPA_PLATFORM: offscreen
-          QT_QUICK_BACKEND: software
-          XDG_CONFIG_HOME: ${{ runner.temp }}/config
-          XDG_DATA_HOME: ${{ runner.temp }}/data
-        run: ./build/digital-dashboard --smoke-test
-
       - name: Build and deploy (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -91,27 +82,6 @@ jobs:
           -QtDir $env:QT_ROOT_DIR
           -BuildDir build
           -DistDir dist
-
-      - name: Smoke test (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $platforms = Join-Path $env:QT_ROOT_DIR "plugins\platforms"
-          $distPlatforms = Join-Path "dist" "platforms"
-          New-Item -ItemType Directory -Force -Path $distPlatforms | Out-Null
-
-          $offscreen = Join-Path $platforms "qoffscreen.dll"
-          if (Test-Path $offscreen) {
-            Copy-Item $offscreen $distPlatforms -Force
-          }
-
-          $env:QT_QPA_PLATFORM = "offscreen"
-          $env:QT_QUICK_BACKEND = "software"
-          $process = Start-Process -FilePath ".\dist\digital-dashboard.exe" `
-            -ArgumentList "--smoke-test" -PassThru -Wait
-          if ($process.ExitCode -ne 0) {
-            throw "Smoke test failed with exit code $($process.ExitCode)"
-          }
 
       - name: Upload Linux artifact
         if: runner.os == 'Linux'

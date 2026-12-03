@@ -560,7 +560,8 @@ void DashboardController::reloadParticipants()
         }
     }
 
-    QCollator collator(QLocale(QLocale::Russian));
+    const QLocale locale{QLocale::Russian};
+    QCollator collator{locale};
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     collator.setNumericMode(true);
     std::sort(matched.begin(), matched.end(), [&collator](const RankedRow &left, const RankedRow &right) {
