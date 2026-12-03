@@ -1107,6 +1107,64 @@ void DashboardController::exportCsv(const QUrl &fileUrl)
     emit toast(QStringLiteral("Экспортировано участников: %1").arg(participantRows_.size()), false);
 }
 
+void DashboardController::exportHistoryCsv(const QUrl &fileUrl, const QVariantMap &history)
+{
+    if (!fileUrl.isLocalFile()) {
+        emit toast(QStringLiteral("Не удалось определить путь для сохранения файла."), true);
+        return;
+    }
+
+    const QVariantList points = history.value(QStringLiteral("pensioners")).toList();
+    if (points.isEmpty()) {
+        emit toast(QStringLiteral("Нет данных для экспорта."), true);
+        return;
+    }
+
+    const QVariantList volunteers = history.value(QStringLiteral("volunteers")).toList();
+    const bool monthly = history.value(QStringLiteral("group")).toString() == QLatin1String("month");
+
+    QStringList lines;
+    lines.append(monthly ? QStringLiteral("month;new_participants;volunteers")
+                         : QStringLiteral("date;pensioners;volunteers"));
+
+    auto countText = [](const QVariant &value) {
+        return value.isValid() && !value.isNull() ? QString::number(value.toLongLong())
+                                                   : QString();
+    };
+
+    for (int index = 0; index < points.size(); ++index) {
+        const QVariantMap point = points.at(index).toMap();
+        QString volunteerCount;
+        if (index < volunteers.size())
+            volunteerCount = countText(volunteers.at(index).toMap().value(QStringLiteral("count")));
+
+        lines.append(QStringList{point.value(QStringLiteral("date")).toString(),
+                                 countText(point.value(QStringLiteral("count"))),
+                                 volunteerCount}
+                         .join(QLatin1Char(';')));
+    }
+
+    QFile file(fileUrl.toLocalFile());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        emit toast(QStringLiteral("Не удалось открыть файл: %1").arg(file.errorString()), true);
+        return;
+    }
+
+    const QByteArray payload = QByteArrayLiteral("\xEF\xBB\xBF")
+        + (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8();
+    if (file.write(payload) < 0) {
+        emit toast(QStringLiteral("Не удалось записать файл: %1").arg(file.errorString()), true);
+        return;
+    }
+    file.close();
+#ifdef Q_OS_UNIX
+    QFile::setPermissions(file.fileName(),
+                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
+
+    emit toast(QStringLiteral("История экспортирована."), false);
+}
+
 QVariantMap DashboardController::settingsMap() const
 {
     return settings_.toMap();
@@ -1225,45 +1283,73 @@ QVariantMap DashboardController::seriesPoint(const QDate &date,
     return point;
 }
 
-QVariantMap DashboardController::history(const QString &period, const QString &group) const
+QVariantMap DashboardController::history(const QString &period, const QString &group,
+                                         const QString &startText, const QString &endText) const
 {
     QVariantMap result;
     result.insert(QStringLiteral("period"), period);
     result.insert(QStringLiteral("group"), group);
     result.insert(QStringLiteral("source"), QStringLiteral("none"));
     result.insert(QStringLiteral("approximate"), false);
+    result.insert(QStringLiteral("error"), QString());
     result.insert(QStringLiteral("pensioners"), QVariantList());
     result.insert(QStringLiteral("volunteers"), QVariantList());
 
-    const bool monthly = group == QLatin1String("month");
-    const QDate end = QDate::currentDate();
-    QDate start;
-
-    if (period == QLatin1String("all")) {
-        start = db_.minSnapshotDate();
-        if (!start.isValid())
-            start = parseIsoDate(settings_.projectStartDate());
-        if (!start.isValid())
-            start = end.addDays(-kMaxHistoryDays);
-    } else {
-        bool ok = false;
-        const int days = periodToDays(period, &ok);
-        if (!ok)
-            return result;
-        start = end.addDays(-(days - 1));
-    }
-
-    if (monthly && period != QLatin1String("all") && period.endsWith(QLatin1Char('m'))) {
-        const int months = period.left(period.size() - 1).toInt();
-        if (months > 0)
-            start = startOfMonth(end).addMonths(-(months - 1));
-    }
-
-    if (!start.isValid() || start > end)
+    auto fail = [&result](const QString &message) {
+        result.insert(QStringLiteral("error"), message);
         return result;
-    if (start.daysTo(end) > kMaxHistoryDays)
-        start = end.addDays(-kMaxHistoryDays);
+    };
 
+    const bool monthly = group == QLatin1String("month");
+    const QString rangeStart = startText.trimmed();
+    const QString rangeEnd = endText.trimmed();
+    const bool custom = !rangeStart.isEmpty() || !rangeEnd.isEmpty();
+    const QDate today = QDate::currentDate();
+    QDate start;
+    QDate end;
+
+    if (custom) {
+        if (rangeStart.isEmpty() || rangeEnd.isEmpty())
+            return fail(QStringLiteral("Выберите обе даты интервала."));
+
+        start = QDate::fromString(rangeStart, Qt::ISODate);
+        end = QDate::fromString(rangeEnd, Qt::ISODate);
+        if (!start.isValid() || !end.isValid())
+            return fail(QStringLiteral("Некорректная дата интервала."));
+        if (start > end)
+            return fail(QStringLiteral("Дата начала не может быть позже даты окончания."));
+        if (start.daysTo(end) > kMaxHistoryDays)
+            return fail(QStringLiteral("Максимальный интервал — %1 дней.").arg(kMaxHistoryDays));
+        result.insert(QStringLiteral("period"), QStringLiteral("custom"));
+    } else {
+        end = today;
+        if (period == QLatin1String("all")) {
+            start = db_.minSnapshotDate();
+            if (!start.isValid())
+                start = parseIsoDate(settings_.projectStartDate());
+            if (!start.isValid())
+                start = end.addDays(-kMaxHistoryDays);
+        } else {
+            bool ok = false;
+            const int days = periodToDays(period, &ok);
+            if (!ok)
+                return fail(QStringLiteral("Неизвестный период."));
+            start = end.addDays(-(days - 1));
+        }
+
+        if (monthly && period != QLatin1String("all") && period.endsWith(QLatin1Char('m'))) {
+            const int months = period.left(period.size() - 1).toInt();
+            if (months > 0)
+                start = startOfMonth(end).addMonths(-(months - 1));
+        }
+
+        if (!start.isValid() || start > end)
+            return fail(QStringLiteral("Некорректный период."));
+        if (start.daysTo(end) > kMaxHistoryDays)
+            return fail(QStringLiteral("Максимальный интервал — %1 дней.").arg(kMaxHistoryDays));
+    }
+
+    result.insert(QStringLiteral("custom"), custom);
     result.insert(QStringLiteral("start"), start.toString(Qt::ISODate));
     result.insert(QStringLiteral("end"), end.toString(Qt::ISODate));
 

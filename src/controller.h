@@ -95,7 +95,10 @@ public:
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
-    Q_INVOKABLE QVariantMap history(const QString &period, const QString &group) const;
+    Q_INVOKABLE QVariantMap history(const QString &period, const QString &group,
+                                    const QString &start = QString(),
+                                    const QString &end = QString()) const;
+    Q_INVOKABLE void exportHistoryCsv(const QUrl &fileUrl, const QVariantMap &history);
     Q_INVOKABLE void setTheme(const QString &theme);
 
 signals:

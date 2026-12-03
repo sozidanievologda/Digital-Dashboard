@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 Item {
@@ -11,6 +12,32 @@ Item {
     property var chartData: ({})
     property string period: "30d"
     property string group: "day"
+    property string rangeStart: ""
+    property string rangeEnd: ""
+    property string chartError: ""
+    property string calendarTarget: ""
+    property int calendarMonth: new Date().getMonth()
+    property int calendarYear: new Date().getFullYear()
+
+    readonly property var monthNames: [
+        "январь", "февраль", "март", "апрель", "май", "июнь",
+        "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"
+    ]
+    readonly property var dailyPeriods: [
+        { key: "7d", label: "7д" },
+        { key: "30d", label: "30д" },
+        { key: "90d", label: "90д" },
+        { key: "quarter", label: "Квартал" },
+        { key: "12m", label: "12м" },
+        { key: "all", label: "всё" }
+    ]
+    readonly property var monthlyPeriods: [
+        { key: "1m", label: "1м" },
+        { key: "3m", label: "3м" },
+        { key: "6m", label: "6м" },
+        { key: "12m", label: "12м" },
+        { key: "all", label: "всё" }
+    ]
 
     function formatNumber(value) {
         const number = Math.round(Number(value));
@@ -18,7 +45,112 @@ Item {
     }
 
     function reloadChart() {
-        chartData = controller.history(period, group);
+        chartData = controller.history(period, group, rangeStart, rangeEnd);
+        chartError = chartData.error || "";
+    }
+
+    function setGroup(newGroup) {
+        if (group === newGroup)
+            return;
+
+        const periods = newGroup === "month" ? monthlyPeriods : dailyPeriods;
+        let valid = false;
+        for (let index = 0; index < periods.length; ++index) {
+            if (periods[index].key === period) {
+                valid = true;
+                break;
+            }
+        }
+
+        group = newGroup;
+        if (!valid && period !== "custom")
+            period = newGroup === "month" ? "3m" : "30d";
+    }
+
+    function selectPeriod(key) {
+        if (period === key && rangeStart.length === 0 && rangeEnd.length === 0)
+            return;
+
+        rangeStart = "";
+        rangeEnd = "";
+        chartError = "";
+        if (period === key)
+            reloadChart();
+        else
+            period = key;
+    }
+
+    function applyRange() {
+        if (rangeStart.length === 0 || rangeEnd.length === 0) {
+            chartError = "Выберите обе даты интервала.";
+            return;
+        }
+        if (rangeStart > rangeEnd) {
+            chartError = "Дата начала не может быть позже даты окончания.";
+            return;
+        }
+
+        chartError = "";
+        if (period === "custom")
+            reloadChart();
+        else
+            period = "custom";
+    }
+
+    function openCalendar(target) {
+        calendarTarget = target;
+        const iso = target === "start" ? rangeStart : rangeEnd;
+        let date = iso.length > 0 ? new Date(iso + "T00:00:00") : new Date();
+        if (isNaN(date.getTime()))
+            date = new Date();
+        calendarMonth = date.getMonth();
+        calendarYear = date.getFullYear();
+        calendarPopup.open();
+    }
+
+    function pickDate(value) {
+        const date = value instanceof Date ? value : new Date(value);
+        if (isNaN(date.getTime()))
+            return;
+
+        const iso = date.getFullYear() + "-" + pad2(date.getMonth() + 1)
+            + "-" + pad2(date.getDate());
+        if (calendarTarget === "start")
+            rangeStart = iso;
+        else
+            rangeEnd = iso;
+        chartError = "";
+        calendarPopup.close();
+    }
+
+    function shiftCalendarMonth(delta) {
+        const date = new Date(calendarYear, calendarMonth + delta, 1);
+        calendarMonth = date.getMonth();
+        calendarYear = date.getFullYear();
+    }
+
+    function calendarLabel() {
+        return monthNames[calendarMonth] + " " + calendarYear;
+    }
+
+    function pad2(value) {
+        return value < 10 ? "0" + value : String(value);
+    }
+
+    function formatDisplayDate(value) {
+        if (!value)
+            return "";
+        const parts = value.split("-");
+        return parts.length === 3 ? parts[2] + "." + parts[1] + "." + parts[0] : value;
+    }
+
+    function dayIso(model) {
+        return model.year + "-" + pad2(model.month + 1) + "-" + pad2(model.day);
+    }
+
+    function isSelectedDay(model) {
+        const selected = calendarTarget === "start" ? rangeStart : rangeEnd;
+        return selected.length > 0 && dayIso(model) === selected;
     }
 
     function chartNote() {
@@ -239,7 +371,7 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 430
+                Layout.preferredHeight: 500
                 spacing: 18
 
                 Card {
@@ -268,6 +400,15 @@ Item {
                                 color: Theme.muted
                                 font.pixelSize: 10
                             }
+
+                            AppButton {
+                                text: "Экспорт CSV"
+                                kind: "secondary"
+                                compact: true
+                                enabled: page.chartData.pensioners !== undefined
+                                         && page.chartData.pensioners.length > 0
+                                onClicked: historySaveDialog.open()
+                            }
                         }
 
                         RowLayout {
@@ -275,46 +416,92 @@ Item {
                             spacing: 6
 
                             PillButton {
-                                text: "7д"
-                                active: page.period === "7d"
-                                onClicked: page.period = "7d"
+                                text: "Накопительно"
+                                active: page.group === "day"
+                                onClicked: page.setGroup("day")
                             }
+
                             PillButton {
-                                text: "30д"
-                                active: page.period === "30d"
-                                onClicked: page.period = "30d"
-                            }
-                            PillButton {
-                                text: "90д"
-                                active: page.period === "90d"
-                                onClicked: page.period = "90d"
-                            }
-                            PillButton {
-                                text: "12м"
-                                active: page.period === "12m"
-                                onClicked: page.period = "12m"
-                            }
-                            PillButton {
-                                text: "всё"
-                                active: page.period === "all"
-                                onClicked: page.period = "all"
+                                text: "По месяцам"
+                                active: page.group === "month"
+                                onClicked: page.setGroup("month")
                             }
 
                             Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 8
                             }
+                        }
 
-                            PillButton {
-                                text: "Дни"
-                                active: page.group === "day"
-                                onClicked: page.group = "day"
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Repeater {
+                                model: page.group === "month" ? page.monthlyPeriods
+                                                              : page.dailyPeriods
+
+                                PillButton {
+                                    required property var modelData
+
+                                    text: modelData.label
+                                    active: page.period === modelData.key
+                                    onClicked: page.selectPeriod(modelData.key)
+                                }
                             }
-                            PillButton {
-                                text: "Месяцы"
-                                active: page.group === "month"
-                                onClicked: page.group = "month"
+
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 8
                             }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                text: "с"
+                                color: Theme.muted
+                                font.pixelSize: 11
+                            }
+
+                            DateField {
+                                id: rangeStartField
+                                text: page.formatDisplayDate(page.rangeStart)
+                                onClicked: page.openCalendar("start")
+                            }
+
+                            Text {
+                                text: "по"
+                                color: Theme.muted
+                                font.pixelSize: 11
+                            }
+
+                            DateField {
+                                id: rangeEndField
+                                text: page.formatDisplayDate(page.rangeEnd)
+                                onClicked: page.openCalendar("end")
+                            }
+
+                            AppButton {
+                                text: "Применить"
+                                compact: true
+                                onClicked: page.applyRange()
+                            }
+
+                            Item {
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Text {
+                            text: page.chartError
+                            visible: text.length > 0
+                            color: Theme.dangerText
+                            font.pixelSize: 10
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
                         }
 
                         Item {
@@ -534,5 +721,134 @@ Item {
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
         }
+    }
+
+    Popup {
+        id: calendarPopup
+        parent: Overlay.overlay
+        width: 320
+        height: implicitHeight
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round((parent.height - height) / 2) : 0
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 14
+
+        background: Rectangle {
+            color: Theme.card
+            radius: 14
+            border.width: 1
+            border.color: Theme.borderSoft
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                PillButton {
+                    text: "←"
+                    onClicked: page.shiftCalendarMonth(-1)
+                }
+
+                Text {
+                    text: page.calendarLabel()
+                    color: Theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                    horizontalAlignment: Text.AlignHCenter
+                    Layout.fillWidth: true
+                }
+
+                PillButton {
+                    text: "→"
+                    onClicked: page.shiftCalendarMonth(1)
+                }
+            }
+
+            Row {
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 2
+
+                Repeater {
+                    model: ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+                    Text {
+                        width: 34
+                        text: modelData
+                        color: Theme.muted
+                        font.pixelSize: 10
+                        horizontalAlignment: Text.AlignHCenter
+                    }
+                }
+            }
+
+            MonthGrid {
+                id: monthGrid
+                Layout.alignment: Qt.AlignHCenter
+                month: page.calendarMonth
+                year: page.calendarYear
+                spacing: 2
+                onClicked: function(date) { page.pickDate(date) }
+
+                delegate: Item {
+                    required property var model
+
+                    implicitWidth: 34
+                    implicitHeight: 30
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 7
+                        color: page.isSelectedDay(model) ? Theme.chip : "transparent"
+                        border.width: page.isSelectedDay(model) ? 1 : 0
+                        border.color: Theme.accent
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: model.day
+                        color: model.month === page.calendarMonth ? Theme.text : Theme.muted
+                        opacity: model.month === page.calendarMonth ? 1 : 0.25
+                        font.pixelSize: 12
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: page.calendarTarget === "start" ? "Дата начала" : "Дата окончания"
+                    color: Theme.muted
+                    font.pixelSize: 10
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Отмена"
+                    kind: "secondary"
+                    compact: true
+                    onClicked: calendarPopup.close()
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: historySaveDialog
+        title: "Экспорт истории"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["CSV (*.csv)"]
+        defaultSuffix: "csv"
+        currentFile: "digital-mentor-"
+                     + (page.group === "month" ? "monthly-" : "")
+                     + (page.chartData.start || "") + "_"
+                     + (page.chartData.end || "") + ".csv"
+        onAccepted: controller.exportHistoryCsv(selectedFile, page.chartData)
     }
 }

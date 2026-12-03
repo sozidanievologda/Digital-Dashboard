@@ -59,6 +59,7 @@ qt_add_qml_module(digital-dashboard
         qml/AppButton.qml
         qml/AppTextField.qml
         qml/Card.qml
+        qml/DateField.qml
         qml/PillButton.qml
         qml/StatCard.qml
         qml/StatusChip.qml
