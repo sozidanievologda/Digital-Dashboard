@@ -89,12 +89,15 @@ public:
 
     Q_INVOKABLE void setSearch(const QString &search);
     Q_INVOKABLE void setSearchAllUsers(bool allUsers);
+    Q_INVOKABLE QVariantList quickSearch(const QString &query, int limit = 6) const;
     Q_INVOKABLE QString highlight(const QString &text, const QColor &color) const;
     Q_INVOKABLE void exportCsv(const QUrl &fileUrl);
     Q_INVOKABLE QVariantMap participantDetail(qint64 userId) const;
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
+    Q_INVOKABLE bool restoreParticipantNote(qint64 userId, const QString &author,
+                                             const QString &body);
     Q_INVOKABLE QVariantMap history(const QString &period, const QString &group,
                                     const QString &start = QString(),
                                     const QString &end = QString()) const;
@@ -112,6 +115,7 @@ signals:
     void dataRevisionChanged();
     void toast(const QString &message, bool error);
     void connectionChecked(bool ok, const QString &message);
+    void syncFinished(bool ok, const QString &message);
 
 private:
     bool matchesProjectTag(const QString &name) const;

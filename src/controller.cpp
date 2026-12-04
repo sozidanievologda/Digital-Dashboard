@@ -264,6 +264,7 @@ DashboardController::DashboardController(QObject *parent)
                     emit toast(QStringLiteral("Ошибка синхронизации: %1").arg(error), true);
                 }
                 emit syncStateChanged();
+                emit syncFinished(ok, ok ? QString() : error);
             });
 
     connect(&refreshTimer_, &QTimer::timeout, this, [this]() {
@@ -799,6 +800,96 @@ void DashboardController::setSearchAllUsers(bool allUsers)
     reloadParticipants();
 }
 
+QVariantList DashboardController::quickSearch(const QString &query, int limit) const
+{
+    QVariantList result;
+    const QStringList tokens = searchWords(query);
+    if (tokens.isEmpty() || !db_.isOpen())
+        return result;
+
+    const QVector<UserRow> rows = db_.allUsers();
+    QVector<qint64> userIds;
+    userIds.reserve(rows.size());
+    for (const UserRow &row : rows)
+        userIds.append(row.id);
+
+    const QHash<qint64, QVector<UserTag>> tagMap = db_.tagsForUsers(userIds);
+    const QHash<qint64, int> noteCounts = db_.noteCounts();
+    const QVector<qint64> projectTagIds = tags_.allIds();
+
+    struct Match
+    {
+        UserRow row;
+        QVector<UserTag> tags;
+        int score = 0;
+        bool isProject = false;
+    };
+
+    QVector<Match> matches;
+    for (const UserRow &row : rows) {
+        const QVector<UserTag> userTags = tagMap.value(row.id);
+        const SearchFields fields = buildSearchFields(row, userTags);
+        if (!matchesSearch(fields, tokens))
+            continue;
+
+        Match match;
+        match.row = row;
+        match.tags = userTags;
+        match.score = searchScore(fields, tokens);
+        for (const UserTag &tag : userTags) {
+            if (projectTagIds.contains(tag.id)) {
+                match.isProject = true;
+                break;
+            }
+        }
+        matches.append(match);
+    }
+
+    const QLocale locale{QLocale::Russian};
+    QCollator collator{locale};
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    collator.setNumericMode(true);
+    std::sort(matches.begin(), matches.end(), [&collator](const Match &left, const Match &right) {
+        if (left.score != right.score)
+            return left.score > right.score;
+        if (left.isProject != right.isProject)
+            return left.isProject;
+        const int compared = collator.compare(left.row.name, right.row.name);
+        if (compared != 0)
+            return compared < 0;
+        return left.row.id < right.row.id;
+    });
+
+    const int count = qBound(0, limit, 20);
+    result.reserve(qMin(count, matches.size()));
+    for (int i = 0; i < matches.size() && i < count; ++i) {
+        const Match &match = matches.at(i);
+        QStringList tags;
+        tags.reserve(match.tags.size());
+        for (const UserTag &tag : match.tags)
+            tags.append(tag.name);
+
+        QStringList contacts;
+        if (!match.row.phone.trimmed().isEmpty())
+            contacts.append(match.row.phone.trimmed());
+        if (!match.row.email.trimmed().isEmpty())
+            contacts.append(match.row.email.trimmed());
+
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), match.row.id);
+        item.insert(QStringLiteral("name"),
+                    match.row.name.trimmed().isEmpty() ? QStringLiteral("Без имени")
+                                                       : match.row.name.trimmed());
+        item.insert(QStringLiteral("city"), match.row.city.trimmed());
+        item.insert(QStringLiteral("contacts"), contacts.join(QStringLiteral(" · ")));
+        item.insert(QStringLiteral("tags"), tags.join(QStringLiteral(", ")));
+        item.insert(QStringLiteral("isProject"), match.isProject);
+        item.insert(QStringLiteral("notesCount"), noteCounts.value(match.row.id, 0));
+        result.append(item);
+    }
+    return result;
+}
+
 QString DashboardController::highlight(const QString &text, const QColor &color) const
 {
     if (text.isEmpty())
@@ -1038,6 +1129,24 @@ bool DashboardController::deleteParticipantNote(qint64 noteId)
 
     updateNoteCount(note.userId);
     emit toast(QStringLiteral("Заметка удалена."), false);
+    return true;
+}
+
+bool DashboardController::restoreParticipantNote(qint64 userId, const QString &author,
+                                                  const QString &body)
+{
+    const QString text = body.trimmed();
+    if (text.isEmpty())
+        return false;
+
+    NoteRow created;
+    if (!db_.addNote(userId, author, text, &created)) {
+        emit toast(QStringLiteral("Не удалось восстановить заметку: %1").arg(db_.lastError()), true);
+        return false;
+    }
+
+    updateNoteCount(userId);
+    emit toast(QStringLiteral("Заметка восстановлена."), false);
     return true;
 }
 

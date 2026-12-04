@@ -18,6 +18,8 @@ Item {
     property string calendarTarget: ""
     property int calendarMonth: new Date().getMonth()
     property int calendarYear: new Date().getFullYear()
+    property int pendingRemoveTagId: 0
+    property string pendingRemoveTagName: ""
 
     readonly property var monthNames: [
         "январь", "февраль", "март", "апрель", "май", "июнь",
@@ -42,6 +44,25 @@ Item {
     function formatNumber(value) {
         const number = Math.round(Number(value));
         return number.toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+    }
+
+    function openHistoryExport() {
+        if (chartData && chartData.pensioners && chartData.pensioners.length > 0)
+            historySaveDialog.open();
+    }
+
+    function requestRemoveTag(tagId, tagName) {
+        page.pendingRemoveTagId = tagId;
+        page.pendingRemoveTagName = tagName;
+        tagRemoveDialog.open();
+    }
+
+    function confirmRemoveTag() {
+        if (page.pendingRemoveTagId <= 0)
+            return;
+        controller.removeTag(page.pendingRemoveTagId);
+        page.pendingRemoveTagId = 0;
+        page.pendingRemoveTagName = "";
     }
 
     function reloadChart() {
@@ -663,7 +684,7 @@ Item {
                                     MouseArea {
                                         anchors.fill: parent
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: controller.removeTag(tagRow.tagId)
+                                        onClicked: page.requestRemoveTag(tagRow.tagId, tagRow.name)
                                     }
                                 }
 
@@ -837,6 +858,16 @@ Item {
                 }
             }
         }
+    }
+
+    ConfirmDialog {
+        id: tagRemoveDialog
+        title: "Убрать активность из проекта?"
+        text: "«" + page.pendingRemoveTagName + "» перестанет учитываться в проекте. "
+              + "Пользователи и данные CRM останутся без изменений."
+        confirmText: "Убрать"
+        danger: true
+        onConfirmed: page.confirmRemoveTag()
     }
 
     FileDialog {

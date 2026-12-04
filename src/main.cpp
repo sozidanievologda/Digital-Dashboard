@@ -2,20 +2,28 @@
 #include "controller.h"
 #include "syncengine.h"
 
+#include <QAction>
 #include <QCoreApplication>
+#include <QApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QImage>
+#include <QMenu>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QSettings>
+#include <QStyle>
+#include <QSystemTrayIcon>
 #include <QTextStream>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
+#include <QWindow>
 
 #include <cstdio>
 
@@ -242,7 +250,7 @@ int main(int argc, char *argv[])
         return runHeadlessExport(exportCsvPath, initialSearch, allUsers);
     }
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     setupIdentity();
     app.setApplicationDisplayName(QStringLiteral("Цифровой наставник — дашборд"));
 
@@ -270,6 +278,102 @@ int main(int argc, char *argv[])
     engine.loadFromModule(QStringLiteral("DigitalDashboard"), QStringLiteral("Main"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (mainWindow == nullptr)
+        return 1;
+
+    QIcon appIcon(QStringLiteral(":/qt/qml/DigitalDashboard/qml/assets/logo.png"));
+    if (appIcon.isNull())
+        appIcon = app.style()->standardIcon(QStyle::SP_ComputerIcon);
+    app.setWindowIcon(appIcon);
+
+    QSettings windowSettings;
+    const QRect savedGeometry = windowSettings.value(QStringLiteral("window/geometry")).toRect();
+    if (savedGeometry.width() >= 640 && savedGeometry.height() >= 480) {
+        bool onScreen = false;
+        for (const QScreen *screen : QGuiApplication::screens()) {
+            if (screen->availableGeometry().intersects(savedGeometry)) {
+                onScreen = true;
+                break;
+            }
+        }
+        if (onScreen)
+            mainWindow->setGeometry(savedGeometry);
+    }
+    if (windowSettings.value(QStringLiteral("window/maximized"), false).toBool())
+        mainWindow->showMaximized();
+
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [mainWindow]() {
+        QSettings settings;
+        const bool maximized = mainWindow->visibility() == QWindow::Maximized;
+        if (!maximized)
+            settings.setValue(QStringLiteral("window/geometry"), mainWindow->geometry());
+        settings.setValue(QStringLiteral("window/maximized"), maximized);
+    });
+
+    QSystemTrayIcon *tray = nullptr;
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        tray = new QSystemTrayIcon(appIcon, &app);
+        tray->setToolTip(QStringLiteral("Цифровой наставник — дашборд"));
+
+        auto *trayMenu = new QMenu();
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, trayMenu,
+                         &QObject::deleteLater);
+        QAction *openAction = trayMenu->addAction(QStringLiteral("Открыть"));
+        QObject::connect(openAction, &QAction::triggered, &app, [mainWindow]() {
+            mainWindow->show();
+            mainWindow->raise();
+            mainWindow->requestActivate();
+        });
+        QAction *syncAction = trayMenu->addAction(QStringLiteral("Синхронизировать"));
+        QObject::connect(syncAction, &QAction::triggered, &controller,
+                         [&controller]() { controller.syncNow(false); });
+        const auto updateSyncAction = [&controller, syncAction]() {
+            syncAction->setEnabled(controller.apiKeyConfigured() && !controller.syncing());
+        };
+        QObject::connect(&controller, &DashboardController::syncStateChanged, syncAction,
+                         updateSyncAction);
+        QObject::connect(&controller, &DashboardController::settingsChanged, syncAction,
+                         updateSyncAction);
+        updateSyncAction();
+        QAction *hideAction = trayMenu->addAction(QStringLiteral("Свернуть в трей"));
+        QObject::connect(hideAction, &QAction::triggered, &app,
+                         [mainWindow]() { mainWindow->hide(); });
+        trayMenu->addSeparator();
+        QAction *quitAction = trayMenu->addAction(QStringLiteral("Выход"));
+        QObject::connect(quitAction, &QAction::triggered, &app, &QCoreApplication::quit);
+        tray->setContextMenu(trayMenu);
+
+        QObject::connect(tray, &QSystemTrayIcon::activated, &app,
+                         [mainWindow](QSystemTrayIcon::ActivationReason reason) {
+                             if (reason != QSystemTrayIcon::Trigger
+                                 && reason != QSystemTrayIcon::DoubleClick) {
+                                 return;
+                             }
+                             mainWindow->show();
+                             mainWindow->raise();
+                             mainWindow->requestActivate();
+                         });
+
+        QObject::connect(&controller, &DashboardController::syncFinished, &app,
+                         [mainWindow, tray](bool ok, const QString &error) {
+                             if (!tray->supportsMessages() || mainWindow->isActive())
+                                 return;
+                             const QString title = ok
+                                 ? QStringLiteral("Синхронизация завершена")
+                                 : QStringLiteral("Ошибка синхронизации");
+                             const QString body = ok
+                                 ? QStringLiteral("Данные из CRM обновлены.")
+                                 : error;
+                             tray->showMessage(title, body,
+                                               ok ? QSystemTrayIcon::Information
+                                                  : QSystemTrayIcon::Warning,
+                                               5000);
+                         });
+
+        tray->show();
+    }
 
     if (initialView != 0 || participantId > 0)
         engine.rootObjects().first()->setProperty("currentView", participantId > 0 ? 1 : initialView);

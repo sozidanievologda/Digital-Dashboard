@@ -14,6 +14,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     Network
     Sql
     Concurrent
+    Widgets
 )
 
 qt_standard_project_setup(REQUIRES 6.8)
@@ -59,7 +60,10 @@ qt_add_qml_module(digital-dashboard
         qml/AppButton.qml
         qml/AppTextField.qml
         qml/Card.qml
+        qml/CommandPalette.qml
+        qml/ConfirmDialog.qml
         qml/DateField.qml
+        qml/NotificationCenter.qml
         qml/PillButton.qml
         qml/StatCard.qml
         qml/StatusChip.qml
@@ -88,6 +92,7 @@ target_link_libraries(digital-dashboard PRIVATE
     Qt6::Network
     Qt6::Sql
     Qt6::Concurrent
+    Qt6::Widgets
 )
 
 install(TARGETS digital-dashboard

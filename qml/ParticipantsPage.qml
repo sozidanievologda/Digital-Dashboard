@@ -11,6 +11,11 @@ Item {
     property int detailUserId: 0
     property var detail: ({})
     property int editingNoteId: -1
+    property int pendingDeleteNoteId: -1
+    property string pendingDeleteNoteBody: ""
+    property string pendingDeleteNoteAuthor: ""
+    property var undoNote: null
+    property bool undoVisible: false
 
     onVisibleChanged: {
         if (!visible && detailOpen)
@@ -22,6 +27,8 @@ Item {
         detail = controller.participantDetail(id);
         editingNoteId = -1;
         noteInput.text = "";
+        undoVisible = false;
+        undoNote = null;
         detailOpen = detail.id !== undefined;
     }
 
@@ -29,6 +36,28 @@ Item {
         detailOpen = false;
         editingNoteId = -1;
         noteInput.text = "";
+        undoVisible = false;
+        undoNote = null;
+    }
+
+    function applyExternalSearch(value) {
+        if (searchField.text === value) {
+            controller.setSearch(value);
+            return;
+        }
+        searchField.text = value;
+        searchTimer.stop();
+        controller.setSearch(value);
+    }
+
+    function focusSearch() {
+        searchField.forceActiveFocus();
+        searchField.selectAll();
+    }
+
+    function openExport() {
+        if (controller.participantTotal > 0)
+            saveDialog.open();
     }
 
     function refreshDetail() {
@@ -64,10 +93,40 @@ Item {
         noteInput.text = "";
     }
 
-    function deleteNote(noteId) {
-        if (controller.deleteParticipantNote(noteId)) {
-            if (editingNoteId === noteId)
+    function requestDeleteNote(note) {
+        pendingDeleteNoteId = note.id;
+        pendingDeleteNoteBody = note.body;
+        pendingDeleteNoteAuthor = note.author;
+        deleteNoteDialog.open();
+    }
+
+    function confirmDeleteNote() {
+        if (pendingDeleteNoteId < 0)
+            return;
+
+        if (controller.deleteParticipantNote(pendingDeleteNoteId)) {
+            undoNote = { body: pendingDeleteNoteBody, author: pendingDeleteNoteAuthor };
+            undoVisible = true;
+            undoTimeout.restart();
+            if (editingNoteId === pendingDeleteNoteId)
                 cancelEditNote();
+            refreshDetail();
+        }
+
+        pendingDeleteNoteId = -1;
+        pendingDeleteNoteBody = "";
+        pendingDeleteNoteAuthor = "";
+        deleteNoteDialog.close();
+    }
+
+    function undoDeleteNote() {
+        if (!undoNote)
+            return;
+
+        if (controller.restoreParticipantNote(detailUserId, undoNote.author, undoNote.body)) {
+            undoVisible = false;
+            undoNote = null;
+            undoTimeout.stop();
             refreshDetail();
         }
     }
@@ -822,6 +881,38 @@ Item {
                                 font.pixelSize: 11
                             }
 
+                            Rectangle {
+                                visible: page.undoVisible
+                                Layout.fillWidth: true
+                                implicitHeight: 40
+                                radius: 8
+                                color: Theme.warningBg
+                                border.width: 1
+                                border.color: Qt.rgba(Theme.warning.r, Theme.warning.g,
+                                                      Theme.warning.b, 0.35)
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    spacing: 8
+
+                                    Text {
+                                        text: "Заметка удалена."
+                                        color: Theme.warningText
+                                        font.pixelSize: 11
+                                        Layout.fillWidth: true
+                                    }
+
+                                    AppButton {
+                                        text: "Отменить"
+                                        kind: "secondary"
+                                        compact: true
+                                        onClicked: page.undoDeleteNote()
+                                    }
+                                }
+                            }
+
                             Repeater {
                                 model: page.detail.notes || []
 
@@ -871,7 +962,7 @@ Item {
 
                                             PillButton {
                                                 text: "Удалить"
-                                                onClicked: page.deleteNote(modelData.id)
+                                                onClicked: page.requestDeleteNote(modelData)
                                             }
                                         }
                                     }
@@ -968,10 +1059,28 @@ Item {
         onTriggered: controller.setSearch(searchField.text)
     }
 
+    Timer {
+        id: undoTimeout
+        interval: 6000
+        onTriggered: {
+            page.undoVisible = false;
+            page.undoNote = null;
+        }
+    }
+
     Shortcut {
         sequence: "Escape"
-        enabled: page.detailOpen
+        enabled: page.detailOpen && !deleteNoteDialog.opened
         onActivated: page.closeParticipant()
+    }
+
+    ConfirmDialog {
+        id: deleteNoteDialog
+        title: "Удалить заметку?"
+        text: "Заметку можно будет восстановить в течение нескольких секунд после удаления."
+        confirmText: "Удалить"
+        danger: true
+        onConfirmed: page.confirmDeleteNote()
     }
 
     FileDialog {
