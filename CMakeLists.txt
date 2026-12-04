@@ -95,6 +95,13 @@ install(TARGETS digital-dashboard
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+if(UNIX AND NOT APPLE)
+    install(FILES packaging/digital-dashboard.desktop
+        DESTINATION share/applications)
+    install(FILES packaging/digital-dashboard.png
+        DESTINATION share/icons/hicolor/256x256/apps)
+endif()
+
 if(WIN32)
     qt_generate_deploy_app_script(
         TARGET digital-dashboard

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Digital Dashboard
+Name[ru]=Цифровой наставник
+Comment=Digital Mentor project dashboard
+Comment[ru]=Дашборд проекта «Цифровой наставник»
+Exec=digital-dashboard
+Icon=digital-dashboard
+Terminal=false
+Categories=Office;
+StartupNotify=true
+StartupWMClass=digital-dashboard

@@ -19,3 +19,8 @@ compile_commands.json
 
 __pycache__/
 *.pyc
+
+.linuxdeploy/
+
+core
+core.*
