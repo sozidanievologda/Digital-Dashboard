@@ -124,10 +124,6 @@ Rectangle {
         anchors.margins: 16
         spacing: 8
 
-        StatusChip {
-            status: controller.dataStatus
-        }
-
         Text {
             width: parent.width
             text: "Обновлено: " + controller.lastUpdated
