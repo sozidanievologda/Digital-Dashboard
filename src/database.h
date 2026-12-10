@@ -60,6 +60,7 @@ public:
     QSet<qint64> inWorkUserIds() const;
     bool addLocalTags(const QVector<qint64> &userIds, qint64 tagId);
     bool setUsersInWork(const QVector<qint64> &userIds, bool inWork);
+    bool setUserTags(qint64 userId, const QVector<qint64> &tagIds, bool isProject);
 
     QVector<QDate> createdDatesForTags(const QVector<qint64> &tagIds) const;
     QVector<QDate> allUserCreatedDates() const;

@@ -116,9 +116,11 @@ public:
     Q_INVOKABLE void exportCsv(const QUrl &fileUrl);
     Q_INVOKABLE QVariantMap participantDetail(qint64 userId) const;
     Q_INVOKABLE QVariantList referenceOptions(const QString &kind) const;
+    Q_INVOKABLE QVariantList crmTags() const;
     Q_INVOKABLE void createParticipant(const QVariantMap &values);
     Q_INVOKABLE void updateParticipant(qint64 userId, const QVariantMap &values);
     Q_INVOKABLE void deleteParticipant(qint64 userId);
+    Q_INVOKABLE void setParticipantCrmTags(qint64 userId, const QVariantList &tagIds);
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
@@ -158,7 +160,8 @@ private:
     void updateParticipantModel();
     bool matchesParticipantFilters(const ParticipantRow &row) const;
     bool writeParticipantsCsv(const QVector<ParticipantRow> &rows, const QUrl &fileUrl);
-    void startParticipantMutation(const QString &operation, const UserWriteData &data);
+    void startParticipantMutation(const QString &operation, const UserWriteData &data,
+                                  const QVector<qint64> &tagIds = {});
     void handleParticipantMutation();
     void configureTimers();
     void refreshAfterDatabaseChange();
@@ -222,4 +225,5 @@ private:
     QString participantMutationOperation_;
     qint64 participantMutationId_ = 0;
     UserWriteData participantMutationData_;
+    QVector<qint64> participantMutationTagIds_;
 };

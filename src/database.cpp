@@ -1114,6 +1114,56 @@ bool Database::addLocalTags(const QVector<qint64> &userIds, qint64 tagId)
     return true;
 }
 
+bool Database::setUserTags(qint64 userId, const QVector<qint64> &tagIds, bool isProject)
+{
+    if (!isOpen() || userId <= 0)
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery clear(db_);
+    clear.prepare(QStringLiteral("DELETE FROM user_tags WHERE user_id = ?"));
+    clear.addBindValue(userId);
+    if (!clear.exec()) {
+        setError(clear.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    QSqlQuery insert(db_);
+    insert.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO user_tags(user_id, tag_id) VALUES (?, ?)"));
+    for (qint64 tagId : tagIds) {
+        insert.bindValue(0, userId);
+        insert.bindValue(1, tagId);
+        if (!insert.exec()) {
+            setError(insert.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    QSqlQuery project(db_);
+    project.prepare(QStringLiteral("UPDATE users SET is_project = ? WHERE id = ?"));
+    project.addBindValue(isProject ? 1 : 0);
+    project.addBindValue(userId);
+    if (!project.exec()) {
+        setError(project.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
 bool Database::setUsersInWork(const QVector<qint64> &userIds, bool inWork)
 {
     if (!isOpen() || userIds.isEmpty())

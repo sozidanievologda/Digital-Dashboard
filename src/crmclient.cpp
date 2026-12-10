@@ -680,3 +680,30 @@ bool CrmClient::deleteUser(qint64 id, QString *error)
     }
     return true;
 }
+
+bool CrmClient::setUserTags(qint64 id, const QVector<qint64> &tagIds, QString *error)
+{
+    if (id <= 0)
+        return false;
+
+    QUrl url = userUrl(config_.usersUrl, id);
+    url.setPath(url.path() + QStringLiteral("/tags"));
+
+    QJsonArray tags;
+    for (qint64 tagId : tagIds) {
+        if (tagId > 0)
+            tags.append(tagId);
+    }
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("tags"), tags);
+    const QJsonDocument body(payload);
+
+    const Response response = perform(QByteArrayLiteral("POST"), url, &body, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+    return true;
+}

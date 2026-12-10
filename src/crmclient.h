@@ -35,6 +35,8 @@ public:
                     QString *error = nullptr);
     bool updateUser(qint64 id, const UserWriteData &data, QString *error = nullptr);
     bool deleteUser(qint64 id, QString *error = nullptr);
+    bool setUserTags(qint64 id, const QVector<qint64> &tagIds,
+                     QString *error = nullptr);
     bool clearUserAttribute(qint64 id, const QString &alias, bool select,
                             QString *error = nullptr);
 

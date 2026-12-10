@@ -1457,8 +1457,10 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
     for (const UserTag &tag : userTags) {
         const bool project = projectTagIds.contains(tag.id);
         QVariantMap tagMap;
+        tagMap.insert(QStringLiteral("id"), tag.id);
         tagMap.insert(QStringLiteral("name"), tag.name);
         tagMap.insert(QStringLiteral("project"), project);
+        tagMap.insert(QStringLiteral("local"), false);
         tags.append(tagMap);
         knownTags.insert(tag.name);
         if (project) {
@@ -1470,8 +1472,10 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
         if (knownTags.contains(localTag))
             continue;
         QVariantMap tagMap;
+        tagMap.insert(QStringLiteral("id"), 0);
         tagMap.insert(QStringLiteral("name"), QStringLiteral("• ") + localTag);
         tagMap.insert(QStringLiteral("project"), false);
+        tagMap.insert(QStringLiteral("local"), true);
         tags.append(tagMap);
     }
 
@@ -1578,6 +1582,21 @@ QVariantList DashboardController::referenceOptions(const QString &kind) const
     return result;
 }
 
+QVariantList DashboardController::crmTags() const
+{
+    QVariantList result;
+    result.reserve(allTags_.size());
+    for (const TagRow &tag : allTags_) {
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), tag.id);
+        item.insert(QStringLiteral("name"), tag.name);
+        item.insert(QStringLiteral("project"),
+                    matchesProjectTag(tag.name) || customIds_.contains(tag.id));
+        result.append(item);
+    }
+    return result;
+}
+
 void DashboardController::createParticipant(const QVariantMap &values)
 {
     const UserWriteData data = writeDataFromMap(values);
@@ -1627,8 +1646,33 @@ void DashboardController::deleteParticipant(qint64 userId)
     startParticipantMutation(QStringLiteral("delete"), data);
 }
 
+void DashboardController::setParticipantCrmTags(qint64 userId,
+                                                 const QVariantList &tagIds)
+{
+    if (userId <= 0)
+        return;
+
+    QSet<qint64> known;
+    for (const TagRow &tag : allTags_)
+        known.insert(tag.id);
+
+    QVector<qint64> tags;
+    QSet<qint64> seen;
+    for (qint64 id : variantIds(tagIds)) {
+        if (known.contains(id) && !seen.contains(id)) {
+            seen.insert(id);
+            tags.append(id);
+        }
+    }
+
+    UserWriteData data;
+    data.id = userId;
+    startParticipantMutation(QStringLiteral("tags"), data, tags);
+}
+
 void DashboardController::startParticipantMutation(const QString &operation,
-                                                    const UserWriteData &data)
+                                                    const UserWriteData &data,
+                                                    const QVector<qint64> &tagIds)
 {
     if (participantMutationBusy_) {
         const QString error = QStringLiteral("Дождитесь завершения предыдущей операции.");
@@ -1647,10 +1691,11 @@ void DashboardController::startParticipantMutation(const QString &operation,
     participantMutationOperation_ = operation;
     participantMutationId_ = data.id;
     participantMutationData_ = data;
+    participantMutationTagIds_ = tagIds;
     emit participantMutationBusyChanged();
 
     const SyncConfig config = settings_.syncConfig();
-    participantWatcher_.setFuture(QtConcurrent::run([config, operation, data]() {
+    participantWatcher_.setFuture(QtConcurrent::run([config, operation, data, tagIds]() {
         CrmClient client(config);
         UserMutationResult result;
         QString error;
@@ -1662,6 +1707,8 @@ void DashboardController::startParticipantMutation(const QString &operation,
             result.ok = client.updateUser(data.id, data, &error);
         } else if (operation == QLatin1String("delete")) {
             result.ok = client.deleteUser(data.id, &error);
+        } else if (operation == QLatin1String("tags")) {
+            result.ok = client.setUserTags(data.id, tagIds, &error);
         }
         result.error = error;
         return result;
@@ -1672,16 +1719,44 @@ void DashboardController::handleParticipantMutation()
 {
     const UserMutationResult result = participantWatcher_.result();
     const QString operation = participantMutationOperation_;
+    const QVector<qint64> tagIds = participantMutationTagIds_;
     qint64 userId = participantMutationId_;
 
     participantMutationBusy_ = false;
     participantMutationOperation_.clear();
     participantMutationId_ = 0;
+    participantMutationTagIds_.clear();
     emit participantMutationBusyChanged();
 
     if (!result.ok) {
         emit toast(QStringLiteral("Не удалось сохранить изменения: %1").arg(result.error), true);
         emit participantMutationFinished(false, result.error, userId, operation);
+        return;
+    }
+
+    if (operation == QLatin1String("tags")) {
+        bool isProject = false;
+        for (const TagRow &tag : allTags_) {
+            if (!tagIds.contains(tag.id))
+                continue;
+            if (matchesProjectTag(tag.name) || customIds_.contains(tag.id)) {
+                isProject = true;
+                break;
+            }
+        }
+        if (!db_.setUserTags(userId, tagIds, isProject)) {
+            const QString error = QStringLiteral("Не удалось обновить теги: %1")
+                                      .arg(db_.lastError());
+            emit toast(error, true);
+            emit participantMutationFinished(false, error, userId, operation);
+            return;
+        }
+
+        refreshAfterDatabaseChange();
+        ++dataRevision_;
+        emit dataRevisionChanged();
+        emit toast(QStringLiteral("Теги участника обновлены."), false);
+        emit participantMutationFinished(true, QString(), userId, operation);
         return;
     }
 

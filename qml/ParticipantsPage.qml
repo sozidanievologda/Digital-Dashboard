@@ -18,6 +18,7 @@ Item {
     property var undoNote: null
     property bool undoVisible: false
     property var selectedIds: ({})
+    property var crmTagSelection: ({})
     property var filterOptions: ({ cities: [], statuses: [], sources: [] })
     property var filterDraft: ({})
     property var savedViews: []
@@ -141,6 +142,55 @@ Item {
 
     function openCreateParticipant() {
         participantEditor.openCreate();
+    }
+
+    function crmTagIds() {
+        const ids = [];
+        const tags = page.detail.tags || [];
+        for (let i = 0; i < tags.length; ++i) {
+            if (!tags[i].local && tags[i].id > 0)
+                ids.push(tags[i].id);
+        }
+        return ids;
+    }
+
+    function openCrmTags() {
+        const selection = {};
+        const ids = page.crmTagIds();
+        for (let i = 0; i < ids.length; ++i)
+            selection[ids[i]] = true;
+        page.crmTagSelection = selection;
+
+        const tags = controller.crmTags();
+        tags.sort(function(left, right) {
+            const leftSelected = selection[left.id] ? 1 : 0;
+            const rightSelected = selection[right.id] ? 1 : 0;
+            if (leftSelected !== rightSelected)
+                return rightSelected - leftSelected;
+            return left.name.localeCompare(right.name);
+        });
+        crmTagList.model = tags;
+        crmTagPopup.open();
+    }
+
+    function toggleCrmTag(tagId) {
+        const selection = Object.assign({}, page.crmTagSelection);
+        if (selection[tagId])
+            delete selection[tagId];
+        else
+            selection[tagId] = true;
+        page.crmTagSelection = selection;
+    }
+
+    function applyCrmTags() {
+        const ids = Object.keys(page.crmTagSelection).map(Number);
+        controller.setParticipantCrmTags(page.detail.id, ids);
+        crmTagPopup.close();
+    }
+
+    function removeCrmTag(tagId) {
+        const ids = page.crmTagIds().filter(function(id) { return id !== tagId; });
+        controller.setParticipantCrmTags(page.detail.id, ids);
     }
 
     function openParticipantEditor() {
@@ -1636,6 +1686,15 @@ Item {
                                     color: Theme.muted
                                     font.pixelSize: 10
                                 }
+
+                                AppButton {
+                                    text: "Изменить"
+                                    kind: "secondary"
+                                    compact: true
+                                    enabled: controller.apiKeyConfigured
+                                         && !controller.participantMutationBusy
+                                    onClicked: page.openCrmTags()
+                                }
                             }
 
                             Flow {
@@ -1647,22 +1706,50 @@ Item {
                                     model: page.detail.tags || []
 
                                     Rectangle {
+                                        id: tagChip
                                         required property var modelData
 
+                                        readonly property bool removable: !modelData.local
+                                                                          && modelData.id > 0
                                         width: tagLabel.implicitWidth + 16
+                                               + (removable ? 18 : 0)
                                         height: 24
                                         radius: 12
                                         color: modelData.project ? Theme.chip : Theme.track
                                         border.width: 1
                                         border.color: modelData.project ? Theme.accent : Theme.borderSoft
 
-                                        Text {
-                                            id: tagLabel
+                                        RowLayout {
                                             anchors.centerIn: parent
-                                            text: modelData.name
-                                            textFormat: Text.PlainText
-                                            color: modelData.project ? Theme.accent : Theme.muted
-                                            font.pixelSize: 10
+                                            spacing: 4
+
+                                            Text {
+                                                id: tagLabel
+                                                text: modelData.name
+                                                textFormat: Text.PlainText
+                                                color: modelData.project ? Theme.accent : Theme.muted
+                                                font.pixelSize: 10
+                                            }
+
+                                            Text {
+                                                visible: tagChip.removable
+                                                text: "×"
+                                                color: removeCrmTagHover.hovered
+                                                       ? Theme.danger : Theme.muted
+                                                font.pixelSize: 13
+
+                                                HoverHandler {
+                                                    id: removeCrmTagHover
+                                                    cursorShape: Qt.PointingHandCursor
+                                                }
+
+                                                MouseArea {
+                                                    anchors.fill: parent
+                                                    anchors.margins: -4
+                                                    enabled: !controller.participantMutationBusy
+                                                    onClicked: page.removeCrmTag(modelData.id)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2418,6 +2505,170 @@ Item {
             viewNameField.text = "";
             Qt.callLater(function() { viewNameField.forceActiveFocus(); });
         }
+    }
+
+    Popup {
+        id: crmTagPopup
+        parent: Overlay.overlay
+        width: 420
+        implicitHeight: 500
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(24, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    text: "Теги CRM"
+                    color: Theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    text: Object.keys(page.crmTagSelection).length
+                    color: Theme.muted
+                    font.pixelSize: 10
+                }
+
+                AppButton {
+                    text: "Закрыть"
+                    kind: "ghost"
+                    compact: true
+                    onClicked: crmTagPopup.close()
+                }
+            }
+
+            Text {
+                text: "Изменения сохраняются в CRM «Мой Класс»."
+                color: Theme.muted
+                font.pixelSize: 10
+                Layout.fillWidth: true
+            }
+
+            AppTextField {
+                id: crmTagFilter
+                Layout.fillWidth: true
+                placeholderText: "Найти тег"
+            }
+
+            ListView {
+                id: crmTagList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Rectangle {
+                    id: crmTagRow
+                    required property int index
+                    required property var modelData
+
+                    readonly property bool selected: !!page.crmTagSelection[modelData.id]
+                    width: crmTagList.width
+                    height: modelData.name.toLocaleLowerCase()
+                            .indexOf(crmTagFilter.text.trim().toLocaleLowerCase()) >= 0
+                            ? 38 : 0
+                    visible: height > 0
+                    radius: 7
+                    color: tagRowHover.hovered ? Theme.track : "transparent"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        Rectangle {
+                            width: 16
+                            height: 16
+                            radius: 4
+                            color: crmTagRow.selected ? Theme.button : "transparent"
+                            border.width: 1
+                            border.color: crmTagRow.selected ? Theme.button : Theme.border
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: crmTagRow.selected
+                                text: "✓"
+                                color: Theme.buttonText
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        Text {
+                            text: modelData.name
+                            textFormat: Text.PlainText
+                            color: Theme.text
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Text {
+                            visible: modelData.project === true
+                            text: "проект"
+                            color: Theme.accent
+                            font.pixelSize: 9
+                        }
+                    }
+
+                    HoverHandler {
+                        id: tagRowHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    TapHandler {
+                        onTapped: page.toggleCrmTag(modelData.id)
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Отмена"
+                    kind: "secondary"
+                    compact: true
+                    onClicked: crmTagPopup.close()
+                }
+
+                AppButton {
+                    text: "Сохранить"
+                    compact: true
+                    enabled: !controller.participantMutationBusy
+                    onClicked: page.applyCrmTags()
+                }
+            }
+        }
+
+        onOpened: crmTagFilter.text = ""
     }
 
     Popup {
