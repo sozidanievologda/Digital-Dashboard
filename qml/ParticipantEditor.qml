@@ -23,7 +23,9 @@ Popup {
     implicitHeight: editorContent.implicitHeight + 36
     modal: true
     focus: true
-    closePolicy: root.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: root.busy
+                 ? Popup.NoAutoClose
+                 : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     padding: 0
     x: parent ? Math.round((parent.width - width) / 2) : 0
     y: parent ? Math.round(Math.max(20, (parent.height - height) / 2)) : 30
