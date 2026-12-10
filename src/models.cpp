@@ -202,6 +202,8 @@ QVariant ParticipantListModel::data(const QModelIndex &index, int role) const
         return row.contactText;
     case NotesCountRole:
         return row.notesCount;
+    case InWorkRole:
+        return row.inWork;
     default:
         return {};
     }
@@ -225,6 +227,7 @@ QHash<int, QByteArray> ParticipantListModel::roleNames() const
         {IsProjectRole, QByteArrayLiteral("isProject")},
         {ContactTextRole, QByteArrayLiteral("contactText")},
         {NotesCountRole, QByteArrayLiteral("notesCount")},
+        {InWorkRole, QByteArrayLiteral("inWork")},
     };
 }
 
@@ -233,6 +236,16 @@ void ParticipantListModel::setParticipants(const QVector<ParticipantRow> &partic
     beginResetModel();
     rows_ = participants;
     endResetModel();
+}
+
+void ParticipantListModel::appendParticipants(const QVector<ParticipantRow> &participants)
+{
+    if (participants.isEmpty())
+        return;
+    const int first = rows_.size();
+    beginInsertRows(QModelIndex(), first, first + participants.size() - 1);
+    rows_ += participants;
+    endInsertRows();
 }
 
 void ParticipantListModel::setNoteCount(qint64 id, int count)

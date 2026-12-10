@@ -58,6 +58,7 @@ qt_add_qml_module(digital-dashboard
         qml/Main.qml
         qml/Theme.qml
         qml/AppButton.qml
+        qml/AppComboBox.qml
         qml/AppTextField.qml
         qml/Card.qml
         qml/CommandPalette.qml

@@ -66,6 +66,7 @@ public:
         IsProjectRole,
         ContactTextRole,
         NotesCountRole,
+        InWorkRole,
     };
 
     explicit ParticipantListModel(QObject *parent = nullptr);
@@ -75,6 +76,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void setParticipants(const QVector<ParticipantRow> &participants);
+    void appendParticipants(const QVector<ParticipantRow> &participants);
     void setNoteCount(qint64 id, int count);
 
 private:

@@ -32,8 +32,13 @@ class DashboardController : public QObject
     Q_PROPERTY(QString lastUpdated READ lastUpdated NOTIFY metricsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY metricsChanged)
     Q_PROPERTY(int participantTotal READ participantTotal NOTIFY participantsChanged)
+    Q_PROPERTY(int displayedParticipants READ displayedParticipants NOTIFY participantsChanged)
     Q_PROPERTY(bool searchAllUsers READ searchAllUsers NOTIFY searchScopeChanged)
     Q_PROPERTY(int outsideProjectMatches READ outsideProjectMatches NOTIFY participantsChanged)
+    Q_PROPERTY(QVariantMap participantFilters READ participantFilters NOTIFY filtersChanged)
+    Q_PROPERTY(int activeFilterCount READ activeFilterCount NOTIFY filtersChanged)
+    Q_PROPERTY(QString sortKey READ sortKey NOTIFY sortChanged)
+    Q_PROPERTY(bool sortAscending READ sortAscending NOTIFY sortChanged)
 
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncStateChanged)
     Q_PROPERTY(int syncProgress READ syncProgress NOTIFY syncStateChanged)
@@ -64,8 +69,13 @@ public:
     QString lastUpdated() const { return lastUpdated_; }
     QString lastError() const { return lastError_; }
     int participantTotal() const { return participantRows_.size(); }
+    int displayedParticipants() const { return participants_.rowCount(); }
     bool searchAllUsers() const { return searchAllUsers_; }
     int outsideProjectMatches() const { return outsideProjectMatches_; }
+    QVariantMap participantFilters() const;
+    int activeFilterCount() const;
+    QString sortKey() const { return sortKey_; }
+    bool sortAscending() const { return sortAscending_; }
 
     bool syncing() const { return syncing_; }
     int syncProgress() const { return syncProgress_; }
@@ -89,6 +99,15 @@ public:
 
     Q_INVOKABLE void setSearch(const QString &search);
     Q_INVOKABLE void setSearchAllUsers(bool allUsers);
+    Q_INVOKABLE void setParticipantFilters(const QVariantMap &filters);
+    Q_INVOKABLE void applyParticipantView(const QVariantMap &view);
+    Q_INVOKABLE QVariantMap filterOptions() const;
+    Q_INVOKABLE void setSort(const QString &key, bool ascending);
+    Q_INVOKABLE void showMoreParticipants();
+    Q_INVOKABLE QVariantList participantIds() const;
+    Q_INVOKABLE void setParticipantsInWork(const QVariantList &ids, bool inWork);
+    Q_INVOKABLE bool addLocalTagToParticipants(const QVariantList &ids, qint64 tagId);
+    Q_INVOKABLE void exportCsvSelection(const QVariantList &ids, const QUrl &fileUrl);
     Q_INVOKABLE QVariantList quickSearch(const QString &query, int limit = 6) const;
     Q_INVOKABLE QString highlight(const QString &text, const QColor &color) const;
     Q_INVOKABLE void exportCsv(const QUrl &fileUrl);
@@ -109,6 +128,8 @@ signals:
     void participantsChanged();
     void syncStateChanged();
     void searchScopeChanged();
+    void filtersChanged();
+    void sortChanged();
     void connectionStateChanged();
     void settingsChanged();
     void themeChanged();
@@ -124,6 +145,9 @@ private:
     void persistSelection();
     void recomputeMetrics();
     void reloadParticipants();
+    void updateParticipantModel();
+    bool matchesParticipantFilters(const ParticipantRow &row) const;
+    bool writeParticipantsCsv(const QVector<ParticipantRow> &rows, const QUrl &fileUrl);
     void configureTimers();
     void refreshAfterDatabaseChange();
     void clearDataState();
@@ -152,6 +176,18 @@ private:
     QString search_;
     QStringList searchTokens_;
     bool searchAllUsers_ = false;
+    QString sortKey_ = QStringLiteral("relevance");
+    bool sortAscending_ = true;
+    int displayLimit_ = 200;
+    QString filterCity_ = QStringLiteral("all");
+    QString filterAge_ = QStringLiteral("all");
+    QString filterSex_ = QStringLiteral("all");
+    QString filterStatus_ = QStringLiteral("all");
+    QString filterSource_ = QStringLiteral("all");
+    QString filterContacts_ = QStringLiteral("all");
+    QString filterNotes_ = QStringLiteral("all");
+    QString filterCreated_ = QStringLiteral("all");
+    QString filterWork_ = QStringLiteral("all");
     int outsideProjectMatches_ = 0;
     int projectUsers_ = 0;
     int volunteers_ = 0;

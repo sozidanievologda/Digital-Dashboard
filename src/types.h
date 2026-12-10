@@ -81,6 +81,7 @@ struct SnapshotRow
 struct ParticipantRow
 {
     qint64 id = 0;
+    QDateTime createdAt;
     QString name;
     QString city;
     QString birthday;
@@ -95,6 +96,7 @@ struct ParticipantRow
     int projectActivities = 0;
     int notesCount = 0;
     bool isProject = false;
+    bool inWork = false;
 };
 
 struct NoteRow

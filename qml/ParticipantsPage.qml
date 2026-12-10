@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
@@ -16,10 +17,47 @@ Item {
     property string pendingDeleteNoteAuthor: ""
     property var undoNote: null
     property bool undoVisible: false
+    property var selectedIds: ({})
+    property var filterOptions: ({ cities: [], statuses: [], sources: [] })
+    property var filterDraft: ({})
+    property var savedViews: []
+    property var hiddenColumns: ({})
+    property var columnWeights: ({})
+    property var pendingSelectionIds: []
+    property bool suppressSearch: false
+    property bool uiReady: false
+
+    readonly property int selectedCount: Object.keys(selectedIds).length
+    readonly property bool allFilteredSelected: selectedCount > 0
+                                                 && selectedCount === controller.participantTotal
+
+    Settings {
+        id: tableSettings
+        category: "participantsTable"
+        property string hiddenColumnsJson: "[]"
+        property string columnWeightsJson: "{}"
+        property string savedViewsJson: "[]"
+    }
+
+    Component.onCompleted: loadUiState()
 
     onVisibleChanged: {
         if (!visible && detailOpen)
             closeParticipant();
+        if (visible)
+            refreshFilterOptions();
+    }
+
+    Connections {
+        target: controller
+
+        function onDataRevisionChanged() {
+            page.refreshFilterOptions();
+        }
+
+        function onSearchScopeChanged() {
+            page.refreshFilterOptions();
+        }
     }
 
     function openParticipant(id) {
@@ -41,6 +79,7 @@ Item {
     }
 
     function applyExternalSearch(value) {
+        page.clearSelection();
         if (searchField.text === value) {
             controller.setSearch(value);
             return;
@@ -62,6 +101,13 @@ Item {
 
     function refreshDetail() {
         detail = controller.participantDetail(detailUserId);
+    }
+
+    function toggleDetailWork() {
+        if (!detail.id)
+            return;
+        controller.setParticipantsInWork([detail.id], !detail.inWork);
+        refreshDetail();
     }
 
     function addOrUpdateNote() {
@@ -131,28 +177,409 @@ Item {
         }
     }
 
-    readonly property var columns: {
+    readonly property var allColumns: {
         const base = [
             { key: "name", title: "ФИО", weight: 2.6 },
             { key: "city", title: "Город", weight: 1.25 },
-            { key: "age", title: "Возраст", weight: 0.75, align: Text.AlignRight },
+            { key: "age", title: "Возр.", fullTitle: "Возраст", weight: 0.75,
+              align: Text.AlignRight },
             { key: "sex", title: "Пол", weight: 1.0 },
-            { key: "status", title: "Статус клиента", weight: 1.35 },
+            { key: "status", title: "Статус", fullTitle: "Статус клиента", weight: 1.35 },
             { key: "advSource", title: "Источник", weight: 1.25 },
             { key: "tags", title: "Теги", weight: 1.9 },
-            { key: "notes", title: "Заметки", weight: 0.75, align: Text.AlignCenter }
+            { key: "notes", title: "Зам.", fullTitle: "Заметки", weight: 0.75,
+              align: Text.AlignCenter },
+            { key: "inWork", title: "Работа", fullTitle: "В работе", weight: 0.8,
+              align: Text.AlignCenter }
         ];
         if (controller.searchAllUsers)
-            base.splice(1, 0, { key: "isProject", title: "В проекте", weight: 0.85,
-                                align: Text.AlignCenter });
+            base.splice(1, 0, { key: "isProject", title: "Проект", fullTitle: "В проекте",
+                                weight: 0.85, align: Text.AlignCenter });
         return base;
+    }
+
+    readonly property var columns: {
+        const visible = [];
+        for (let i = 0; i < allColumns.length; ++i) {
+            const column = allColumns[i];
+            if (column.key === "name" || !hiddenColumns[column.key])
+                visible.push(column);
+        }
+        return visible;
     }
 
     readonly property real totalWeight: {
         let total = 0;
         for (let i = 0; i < columns.length; ++i)
-            total += columns[i].weight;
+            total += page.weightFor(columns[i].key);
         return total || 1;
+    }
+
+    readonly property var cityOptions: [{ value: "all", label: "Все города" }]
+                                       .concat(page.filterOptions.cities.map(function(city) {
+        return { value: city, label: city };
+    }))
+    readonly property var statusOptions: [{ value: "all", label: "Любой статус" }]
+                                         .concat(page.filterOptions.statuses.map(function(status) {
+        return { value: status, label: status };
+    }))
+    readonly property var sourceOptions: [{ value: "all", label: "Любой источник" }]
+                                         .concat(page.filterOptions.sources.map(function(source) {
+        return { value: source, label: source };
+    }))
+    readonly property var ageOptions: [
+        { value: "all", label: "Любой возраст" },
+        { value: "under18", label: "До 18" },
+        { value: "18-24", label: "18–24" },
+        { value: "25-34", label: "25–34" },
+        { value: "35-44", label: "35–44" },
+        { value: "45-54", label: "45–54" },
+        { value: "55-64", label: "55–64" },
+        { value: "65+", label: "65+" },
+        { value: "unknown", label: "Не указан" }
+    ]
+    readonly property var sexOptions: [
+        { value: "all", label: "Любой пол" },
+        { value: "male", label: "Мужской" },
+        { value: "female", label: "Женский" },
+        { value: "unknown", label: "Не указан" }
+    ]
+    readonly property var contactOptions: [
+        { value: "all", label: "Любые" },
+        { value: "yes", label: "С контактами" },
+        { value: "no", label: "Без контактов" }
+    ]
+    readonly property var notesOptions: [
+        { value: "all", label: "Любые" },
+        { value: "yes", label: "С заметками" },
+        { value: "no", label: "Без заметок" }
+    ]
+    readonly property var createdOptions: [
+        { value: "all", label: "За всё время" },
+        { value: "30", label: "За 30 дней" },
+        { value: "90", label: "За 90 дней" },
+        { value: "365", label: "За год" }
+    ]
+    readonly property var workOptions: [
+        { value: "all", label: "Любая" },
+        { value: "yes", label: "В работе" },
+        { value: "no", label: "Не в работе" }
+    ]
+
+    readonly property var views: builtInViews().concat(savedViews)
+
+    function defaultFilters() {
+        return {
+            city: "all",
+            age: "all",
+            sex: "all",
+            status: "all",
+            source: "all",
+            contacts: "all",
+            notes: "all",
+            created: "all",
+            work: "all"
+        };
+    }
+
+    function builtInViews() {
+        return [
+            {
+                id: "preset-all",
+                name: "Все участники",
+                hint: "Сбросить фильтры",
+                search: "",
+                allUsers: false,
+                filters: defaultFilters(),
+                sortKey: "name",
+                sortAscending: true
+            },
+            {
+                id: "preset-no-contacts",
+                name: "Без контактов",
+                hint: "Нет телефона и email",
+                search: "",
+                allUsers: false,
+                filters: Object.assign(defaultFilters(), { contacts: "no" }),
+                sortKey: "name",
+                sortAscending: true
+            },
+            {
+                id: "preset-new",
+                name: "Новые за месяц",
+                hint: "Созданы за последние 30 дней",
+                search: "",
+                allUsers: false,
+                filters: Object.assign(defaultFilters(), { created: "30" }),
+                sortKey: "createdAt",
+                sortAscending: false
+            },
+            {
+                id: "preset-notes",
+                name: "С заметками",
+                hint: "Есть локальные заметки",
+                search: "",
+                allUsers: false,
+                filters: Object.assign(defaultFilters(), { notes: "yes" }),
+                sortKey: "name",
+                sortAscending: true
+            },
+            {
+                id: "preset-work",
+                name: "В работе",
+                hint: "Отмечены куратором",
+                search: "",
+                allUsers: false,
+                filters: Object.assign(defaultFilters(), { work: "yes" }),
+                sortKey: "name",
+                sortAscending: true
+            }
+        ];
+    }
+
+    function loadUiState() {
+        try {
+            const hidden = JSON.parse(tableSettings.hiddenColumnsJson);
+            if (Array.isArray(hidden)) {
+                const map = {};
+                for (let i = 0; i < hidden.length; ++i)
+                    map[hidden[i]] = true;
+                page.hiddenColumns = map;
+            }
+        } catch (error) {
+            page.hiddenColumns = {};
+        }
+
+        try {
+            const weights = JSON.parse(tableSettings.columnWeightsJson);
+            if (weights && typeof weights === "object")
+                page.columnWeights = weights;
+        } catch (error) {
+            page.columnWeights = {};
+        }
+
+        try {
+            const views = JSON.parse(tableSettings.savedViewsJson);
+            if (Array.isArray(views))
+                page.savedViews = views;
+        } catch (error) {
+            page.savedViews = [];
+        }
+
+        page.uiReady = true;
+        refreshFilterOptions();
+    }
+
+    function persistColumns() {
+        if (!page.uiReady)
+            return;
+        const hidden = [];
+        for (const key in page.hiddenColumns) {
+            if (page.hiddenColumns[key])
+                hidden.push(key);
+        }
+        tableSettings.hiddenColumnsJson = JSON.stringify(hidden);
+        tableSettings.columnWeightsJson = JSON.stringify(page.columnWeights);
+    }
+
+    function persistViews() {
+        if (!page.uiReady)
+            return;
+        tableSettings.savedViewsJson = JSON.stringify(page.savedViews);
+    }
+
+    function weightFor(key) {
+        const stored = page.columnWeights[key];
+        if (typeof stored === "number" && stored > 0)
+            return stored;
+        for (let i = 0; i < page.allColumns.length; ++i) {
+            if (page.allColumns[i].key === key)
+                return page.allColumns[i].weight;
+        }
+        return 1;
+    }
+
+    function columnWidth(key) {
+        return tableCard.columnsWidth * page.weightFor(key) / page.totalWeight;
+    }
+
+    function toggleColumn(key) {
+        if (key === "name")
+            return;
+        const map = Object.assign({}, page.hiddenColumns);
+        if (map[key])
+            delete map[key];
+        else
+            map[key] = true;
+        page.hiddenColumns = map;
+        persistColumns();
+    }
+
+    function resetColumns() {
+        page.hiddenColumns = ({});
+        page.columnWeights = ({});
+        persistColumns();
+    }
+
+    function resizeColumn(key, neighborKey, startWeight, startNeighborWeight,
+                          startTotal, delta) {
+        if (!neighborKey)
+            return;
+        const tableWidth = Math.max(1, tableCard.columnsWidth);
+        const minimum = 0.35;
+        let target = startWeight + delta * startTotal / tableWidth;
+        target = Math.max(minimum,
+                          Math.min(target, startWeight + startNeighborWeight - minimum));
+        const weights = Object.assign({}, page.columnWeights);
+        weights[key] = target;
+        weights[neighborKey] = startWeight + startNeighborWeight - target;
+        page.columnWeights = weights;
+    }
+
+    function toggleSort(key) {
+        if (controller.sortKey === key)
+            controller.setSort(key, !controller.sortAscending);
+        else
+            controller.setSort(key, true);
+    }
+
+    function refreshFilterOptions() {
+        page.filterOptions = controller.filterOptions();
+    }
+
+    function openFilters() {
+        page.filterDraft = controller.participantFilters;
+        filtersPopup.open();
+    }
+
+    function applyFilters() {
+        page.clearSelection();
+        controller.setParticipantFilters(page.filterDraft);
+        filtersPopup.close();
+    }
+
+    function resetFilters() {
+        page.filterDraft = page.defaultFilters();
+        page.clearSelection();
+        controller.setParticipantFilters(page.filterDraft);
+        filtersPopup.close();
+    }
+
+    function setSearchScope(allUsers) {
+        page.clearSelection();
+        controller.setSearchAllUsers(allUsers);
+    }
+
+    function selectedIdList() {
+        return Object.keys(page.selectedIds).map(Number);
+    }
+
+    function toggleSelection(id) {
+        const map = Object.assign({}, page.selectedIds);
+        if (map[id])
+            delete map[id];
+        else
+            map[id] = true;
+        page.selectedIds = map;
+    }
+
+    function clearSelection() {
+        page.selectedIds = ({});
+    }
+
+    function toggleSelectAll() {
+        if (page.allFilteredSelected) {
+            page.selectedIds = ({});
+            return;
+        }
+        const ids = controller.participantIds();
+        const map = {};
+        for (let i = 0; i < ids.length; ++i)
+            map[ids[i]] = true;
+        page.selectedIds = map;
+    }
+
+    function setInWork(inWork) {
+        if (page.selectedCount === 0)
+            return;
+        controller.setParticipantsInWork(page.selectedIdList(), inWork);
+        page.clearSelection();
+    }
+
+    function assignTag(tagId) {
+        if (page.selectedCount === 0)
+            return;
+        if (controller.addLocalTagToParticipants(page.selectedIdList(), tagId)) {
+            page.clearSelection();
+            tagPopup.close();
+        }
+    }
+
+    function openSelectionExport() {
+        page.pendingSelectionIds = page.selectedIdList();
+        selectionSaveDialog.open();
+    }
+
+    function saveCurrentView(name) {
+        const viewName = name.trim();
+        if (viewName.length === 0)
+            return;
+        const hidden = [];
+        for (const key in page.hiddenColumns) {
+            if (page.hiddenColumns[key])
+                hidden.push(key);
+        }
+        const view = {
+            id: "user-" + Date.now(),
+            name: viewName,
+            search: searchField.text,
+            allUsers: controller.searchAllUsers,
+            filters: controller.participantFilters,
+            sortKey: controller.sortKey,
+            sortAscending: controller.sortAscending,
+            hiddenColumns: hidden,
+            columnWeights: page.columnWeights
+        };
+        const views = page.savedViews.slice();
+        views.push(view);
+        page.savedViews = views;
+        persistViews();
+        saveViewPopup.close();
+        viewsPopup.close();
+    }
+
+    function deleteSavedView(id) {
+        page.savedViews = page.savedViews.filter(function(view) {
+            return view.id !== id;
+        });
+        persistViews();
+    }
+
+    function applyView(view) {
+        if (!view)
+            return;
+        page.clearSelection();
+        page.suppressSearch = true;
+        searchField.text = view.search || "";
+        page.suppressSearch = false;
+        searchTimer.stop();
+        controller.applyParticipantView({
+            search: view.search || "",
+            allUsers: view.allUsers !== undefined ? view.allUsers : false,
+            filters: view.filters || page.defaultFilters(),
+            sortKey: view.sortKey || "relevance",
+            sortAscending: view.sortAscending !== undefined ? view.sortAscending : true
+        });
+        if (view.hiddenColumns !== undefined) {
+            const map = {};
+            for (let i = 0; i < view.hiddenColumns.length; ++i)
+                map[view.hiddenColumns[i]] = true;
+            page.hiddenColumns = map;
+        }
+        if (view.columnWeights !== undefined && view.columnWeights)
+            page.columnWeights = view.columnWeights;
+        persistColumns();
+        viewsPopup.close();
     }
 
     function formatNumber(value) {
@@ -171,6 +598,8 @@ Item {
             return item.notesCount > 0 ? item.notesCount : "—";
         if (key === "isProject")
             return item.isProject ? "Да" : "Нет";
+        if (key === "inWork")
+            return item.inWork ? "Да" : "—";
         const value = item[key];
         return value === undefined || value === null || value === "" ? "—" : value;
     }
@@ -219,7 +648,7 @@ Item {
                 PillButton {
                     text: "Только проект"
                     active: !controller.searchAllUsers
-                    onClicked: controller.setSearchAllUsers(false)
+                    onClicked: page.setSearchScope(false)
                     ToolTip.visible: hovered
                     ToolTip.text: "Искать только среди участников проекта"
                 }
@@ -227,25 +656,60 @@ Item {
                 PillButton {
                     text: "Вся CRM"
                     active: controller.searchAllUsers
-                    onClicked: controller.setSearchAllUsers(true)
+                    onClicked: page.setSearchScope(true)
                     ToolTip.visible: hovered
                     ToolTip.text: "Искать по всем пользователям в локальной базе CRM"
                 }
             }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
 
             AppTextField {
                 id: searchField
                 objectName: "participantSearch"
-                Layout.preferredWidth: 250
+                Layout.fillWidth: true
+                Layout.minimumWidth: 180
                 placeholderText: controller.searchAllUsers
                                  ? "Вся CRM: ФИО, контакты, теги"
                                  : "ФИО, телефон, email, город, теги"
-                onTextChanged: searchTimer.restart()
+                onTextChanged: {
+                    if (!page.suppressSearch) {
+                        page.clearSelection();
+                        searchTimer.restart();
+                    }
+                }
             }
 
             AppButton {
-                text: "Экспорт CSV"
+                text: controller.activeFilterCount > 0
+                      ? "Фильтры · " + controller.activeFilterCount
+                      : "Фильтры"
+                kind: controller.activeFilterCount > 0 ? "primary" : "secondary"
+                compact: true
+                onClicked: page.openFilters()
+            }
+
+            AppButton {
+                text: "Представления"
                 kind: "secondary"
+                compact: true
+                onClicked: viewsPopup.open()
+            }
+
+            AppButton {
+                text: "Колонки"
+                kind: "secondary"
+                compact: true
+                onClicked: columnsPopup.open()
+            }
+
+            AppButton {
+                text: "Экспорт"
+                kind: "secondary"
+                compact: true
                 enabled: controller.participantTotal > 0
                 onClicked: saveDialog.open()
             }
@@ -258,10 +722,79 @@ Item {
             padding: 0
 
             readonly property real tableWidth: width - 32
+            readonly property real columnsWidth: Math.max(0, tableWidth - 36)
 
             ColumnLayout {
                 anchors.fill: parent
                 spacing: 0
+
+                Rectangle {
+                    visible: page.selectedCount > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    color: Theme.chip
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        Text {
+                            text: "Выбрано: " + page.selectedCount
+                            color: Theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+
+                        Text {
+                            text: page.selectedCount === controller.participantTotal
+                                  ? "все по текущему фильтру"
+                                  : "из " + page.formatNumber(controller.participantTotal)
+                            color: Theme.muted
+                            font.pixelSize: 10
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+
+                        AppButton {
+                            text: "В работе"
+                            kind: "secondary"
+                            compact: true
+                            onClicked: page.setInWork(true)
+                        }
+
+                        AppButton {
+                            text: "Снять"
+                            kind: "ghost"
+                            compact: true
+                            onClicked: page.setInWork(false)
+                        }
+
+                        AppButton {
+                            text: "Тег"
+                            kind: "secondary"
+                            compact: true
+                            onClicked: tagPopup.open()
+                        }
+
+                        AppButton {
+                            text: "Экспорт"
+                            kind: "secondary"
+                            compact: true
+                            onClicked: page.openSelectionExport()
+                        }
+
+                        AppButton {
+                            text: "Сбросить"
+                            kind: "ghost"
+                            compact: true
+                            onClicked: page.clearSelection()
+                        }
+                    }
+                }
 
                 Item {
                     Layout.fillWidth: true
@@ -272,6 +805,39 @@ Item {
                         width: tableCard.tableWidth
                         height: parent.height
 
+                        Item {
+                            width: 36
+                            height: parent.height
+
+                            Rectangle {
+                                width: 16
+                                height: 16
+                                anchors.centerIn: parent
+                                radius: 4
+                                color: page.selectedCount > 0 ? Theme.button : "transparent"
+                                border.width: 1
+                                border.color: page.selectedCount > 0 ? Theme.button : Theme.border
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: page.allFilteredSelected ? "✓"
+                                          : (page.selectedCount > 0 ? "–" : "")
+                                    color: Theme.buttonText
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                }
+                            }
+
+                            HoverHandler {
+                                cursorShape: Qt.PointingHandCursor
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: page.toggleSelectAll()
+                            }
+                        }
+
                         Repeater {
                             model: page.columns
 
@@ -279,20 +845,69 @@ Item {
                                 required property int index
                                 required property var modelData
 
-                                width: tableCard.tableWidth * modelData.weight / page.totalWeight
+                                width: page.columnWidth(modelData.key)
                                 height: parent.height
+                                clip: true
 
                                 Text {
                                     x: 8
-                                    width: parent.width - 16
+                                    width: parent.width - 18
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.title
-                                    color: Theme.muted
+                                          + (controller.sortKey === modelData.key
+                                             ? (controller.sortAscending ? " ↑" : " ↓") : "")
+                                    color: controller.sortKey === modelData.key
+                                           ? Theme.accent : Theme.muted
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                     elide: Text.ElideRight
                                     horizontalAlignment: modelData.align !== undefined
                                                          ? modelData.align : Text.AlignLeft
+                                }
+
+                                HoverHandler {
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: page.toggleSort(modelData.key)
+                                }
+
+                                MouseArea {
+                                    id: resizeHandle
+                                    x: parent.width - 4
+                                    width: 8
+                                    height: parent.height
+                                    cursorShape: Qt.SplitHCursor
+                                    enabled: page.columns.length > 1
+
+                                    property string neighborKey: index + 1 < page.columns.length
+                                                                 ? page.columns[index + 1].key
+                                                                 : (index > 0 ? page.columns[index - 1].key : "")
+                                    property real startWeight: 0
+                                    property real startNeighborWeight: 0
+                                    property real startTotal: 0
+                                    property real startX: 0
+
+                                    onPressed: function(mouse) {
+                                        startWeight = page.weightFor(modelData.key);
+                                        startNeighborWeight = page.weightFor(neighborKey);
+                                        startTotal = page.totalWeight;
+                                        startX = mapToItem(tableCard, mouse.x, 0).x;
+                                    }
+
+                                    onPositionChanged: function(mouse) {
+                                        if (pressed) {
+                                            page.resizeColumn(
+                                                modelData.key, neighborKey,
+                                                startWeight, startNeighborWeight,
+                                                startTotal,
+                                                mapToItem(tableCard, mouse.x, 0).x - startX);
+                                        }
+                                    }
+
+                                    onReleased: page.persistColumns()
                                 }
                             }
                         }
@@ -336,6 +951,7 @@ Item {
                             required property int activitiesCount
                             required property int notesCount
                             required property bool isProject
+                            required property bool inWork
 
                             width: participantList.width
                             height: 46
@@ -344,6 +960,12 @@ Item {
                                 anchors.fill: parent
                                 color: participantRow.index % 2 === 1
                                        ? Theme.cardAlt : "transparent"
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                visible: !!page.selectedIds[participantId]
+                                color: Theme.chip
                             }
 
                             Rectangle {
@@ -368,14 +990,46 @@ Item {
                                 cursorShape: Qt.PointingHandCursor
                             }
 
-                            TapHandler {
-                                onTapped: page.openParticipant(participantRow.participantId)
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: page.openParticipant(participantRow.participantId)
                             }
 
                             Row {
                                 x: 16
                                 width: tableCard.tableWidth
                                 height: parent.height
+
+                                Item {
+                                    width: 36
+                                    height: parent.height
+
+                                    Rectangle {
+                                        width: 16
+                                        height: 16
+                                        anchors.centerIn: parent
+                                        radius: 4
+                                        color: page.selectedIds[participantRow.participantId]
+                                               ? Theme.button : "transparent"
+                                        border.width: 1
+                                        border.color: page.selectedIds[participantRow.participantId]
+                                                      ? Theme.button : Theme.border
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: !!page.selectedIds[participantRow.participantId]
+                                            text: "✓"
+                                            color: Theme.buttonText
+                                            font.pixelSize: 11
+                                            font.weight: Font.Bold
+                                        }
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: page.toggleSelection(participantRow.participantId)
+                                    }
+                                }
 
                                 Repeater {
                                     model: page.columns
@@ -384,9 +1038,9 @@ Item {
                                         required property int index
                                         required property var modelData
 
-                                        width: tableCard.tableWidth * modelData.weight
-                                               / page.totalWeight
+                                        width: page.columnWidth(modelData.key)
                                         height: parent.height
+                                        clip: true
 
                                         HoverHandler {
                                             id: cellHover
@@ -412,15 +1066,20 @@ Item {
                                             textFormat: (modelData.key === "name"
                                                          || modelData.key === "city"
                                                          || modelData.key === "tags")
-                                                        ? Text.RichText : Text.PlainText
+                                                        ? Text.StyledText : Text.PlainText
                                             color: modelData.key === "name"
                                                    ? Theme.text
                                                    : modelData.key === "isProject"
                                                      ? (participantRow.isProject
                                                         ? Theme.successText : Theme.muted)
-                                                     : Theme.muted
+                                                     : modelData.key === "inWork"
+                                                       ? (participantRow.inWork
+                                                          ? Theme.successText : Theme.muted)
+                                                       : Theme.muted
                                             font.pixelSize: 12
                                             font.weight: modelData.key === "name"
+                                                         || (modelData.key === "inWork"
+                                                             && participantRow.inWork)
                                                          ? Font.Medium : Font.Normal
                                             elide: Text.ElideRight
                                             horizontalAlignment: modelData.align !== undefined
@@ -448,16 +1107,18 @@ Item {
                         }
 
                         Text {
-                            text: controller.searchAllUsers
-                                  ? "Попробуйте изменить поисковый запрос"
-                                  : controller.selectedTagCount === 0
-                                    ? "Выберите активности на дашборде"
-                                    : controller.outsideProjectMatches > 0
-                                      ? "В CRM найдено " + page.formatNumber(controller.outsideProjectMatches)
-                                        + " человек с таким ФИО, но они не входят в проект"
-                                      : searchField.text.length > 0
-                                        ? "Попробуйте изменить поисковый запрос"
-                                        : "В локальной базе пока нет участников. Синхронизируйте данные из CRM."
+                            text: controller.activeFilterCount > 0
+                                  ? "Текущие фильтры скрыли всех участников. Измените или сбросьте их."
+                                  : controller.searchAllUsers
+                                    ? "Попробуйте изменить поисковый запрос"
+                                    : controller.selectedTagCount === 0
+                                      ? "Выберите активности на дашборде"
+                                      : controller.outsideProjectMatches > 0
+                                        ? "В CRM найдено " + page.formatNumber(controller.outsideProjectMatches)
+                                          + " человек с таким ФИО, но они не входят в проект"
+                                        : searchField.text.length > 0
+                                          ? "Попробуйте изменить поисковый запрос"
+                                          : "В локальной базе пока нет участников. Синхронизируйте данные из CRM."
                             color: Theme.muted
                             font.pixelSize: 12
                             wrapMode: Text.WordWrap
@@ -469,11 +1130,50 @@ Item {
                         AppButton {
                             visible: !controller.searchAllUsers
                                      && controller.outsideProjectMatches > 0
+                                     && controller.activeFilterCount === 0
                             text: "Показать всю CRM"
                             kind: "secondary"
                             compact: true
                             Layout.alignment: Qt.AlignHCenter
-                            onClicked: controller.setSearchAllUsers(true)
+                            onClicked: page.setSearchScope(true)
+                        }
+
+                        AppButton {
+                            visible: controller.activeFilterCount > 0
+                            text: "Сбросить фильтры"
+                            kind: "secondary"
+                            compact: true
+                            Layout.alignment: Qt.AlignHCenter
+                            onClicked: page.resetFilters()
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: controller.displayedParticipants < controller.participantTotal
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    color: Theme.cardAlt
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 16
+                        spacing: 8
+
+                        Text {
+                            text: "Показано " + page.formatNumber(controller.displayedParticipants)
+                                  + " из " + page.formatNumber(controller.participantTotal)
+                            color: Theme.muted
+                            font.pixelSize: 10
+                            Layout.fillWidth: true
+                        }
+
+                        AppButton {
+                            text: "Показать ещё"
+                            kind: "secondary"
+                            compact: true
+                            onClicked: controller.showMoreParticipants()
                         }
                     }
                 }
@@ -556,6 +1256,30 @@ Item {
                             font.pixelSize: 10
                             font.weight: Font.Medium
                         }
+                    }
+
+                    Rectangle {
+                        visible: page.detail.inWork === true
+                        implicitWidth: workBadgeText.implicitWidth + 18
+                        implicitHeight: 26
+                        radius: 13
+                        color: Theme.chip
+
+                        Text {
+                            id: workBadgeText
+                            anchors.centerIn: parent
+                            text: "В работе"
+                            color: Theme.accent
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                        }
+                    }
+
+                    AppButton {
+                        text: page.detail.inWork ? "Снять" : "В работу"
+                        kind: "secondary"
+                        compact: true
+                        onClicked: page.toggleDetailWork()
                     }
 
                     AppButton {
@@ -1053,6 +1777,654 @@ Item {
         }
     }
 
+    Popup {
+        id: filtersPopup
+        parent: Overlay.overlay
+        width: 560
+        implicitHeight: filtersContent.implicitHeight + 36
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(30, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            id: filtersContent
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 12
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    text: "Фильтры участников"
+                    color: Theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Закрыть"
+                    kind: "ghost"
+                    compact: true
+                    onClicked: filtersPopup.close()
+                }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: 12
+                rowSpacing: 10
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Город"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.cityOptions
+                        currentValue: page.filterDraft.city || "all"
+                        onActivated: page.filterDraft.city = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Возраст"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.ageOptions
+                        currentValue: page.filterDraft.age || "all"
+                        onActivated: page.filterDraft.age = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Пол"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.sexOptions
+                        currentValue: page.filterDraft.sex || "all"
+                        onActivated: page.filterDraft.sex = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Статус клиента"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.statusOptions
+                        currentValue: page.filterDraft.status || "all"
+                        onActivated: page.filterDraft.status = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Источник"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.sourceOptions
+                        currentValue: page.filterDraft.source || "all"
+                        onActivated: page.filterDraft.source = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Контакты"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.contactOptions
+                        currentValue: page.filterDraft.contacts || "all"
+                        onActivated: page.filterDraft.contacts = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Заметки"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.notesOptions
+                        currentValue: page.filterDraft.notes || "all"
+                        onActivated: page.filterDraft.notes = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "Создан"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.createdOptions
+                        currentValue: page.filterDraft.created || "all"
+                        onActivated: page.filterDraft.created = currentValue
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text { text: "В работе"; color: Theme.muted; font.pixelSize: 10 }
+                    AppComboBox {
+                        Layout.fillWidth: true
+                        model: page.workOptions
+                        currentValue: page.filterDraft.work || "all"
+                        onActivated: page.filterDraft.work = currentValue
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+
+                AppButton {
+                    text: "Сбросить"
+                    kind: "secondary"
+                    compact: true
+                    onClicked: page.resetFilters()
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Применить"
+                    compact: true
+                    onClicked: page.applyFilters()
+                }
+            }
+        }
+
+        onOpened: page.filterDraft = controller.participantFilters
+    }
+
+    Popup {
+        id: columnsPopup
+        parent: Overlay.overlay
+        width: 360
+        implicitHeight: 470
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(30, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            id: columnsContent
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 10
+
+            Text {
+                text: "Колонки таблицы"
+                color: Theme.text
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                Layout.fillWidth: true
+            }
+
+            Text {
+                text: "Порядок меняется перетаскиванием разделителей в шапке."
+                color: Theme.muted
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            ListView {
+                id: columnList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: page.allColumns
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Rectangle {
+                    required property var modelData
+                    width: columnList.width
+                    height: 34
+                    radius: 7
+                    color: columnHover.hovered ? Theme.track : "transparent"
+                    opacity: modelData.key === "name" ? 0.65 : 1
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        spacing: 8
+
+                        Rectangle {
+                            width: 16
+                            height: 16
+                            radius: 4
+                            color: modelData.key !== "name"
+                                   && !page.hiddenColumns[modelData.key]
+                                   ? Theme.button : "transparent"
+                            border.width: 1
+                            border.color: modelData.key !== "name"
+                                          && !page.hiddenColumns[modelData.key]
+                                          ? Theme.button : Theme.border
+
+                            Text {
+                                anchors.centerIn: parent
+                                visible: modelData.key === "name"
+                                         || !page.hiddenColumns[modelData.key]
+                                text: "✓"
+                                color: modelData.key === "name"
+                                       ? Theme.muted : Theme.buttonText
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                            }
+                        }
+
+                        Text {
+                            text: modelData.fullTitle || modelData.title
+                            color: Theme.text
+                            font.pixelSize: 12
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            visible: modelData.key === "name"
+                            text: "обязательная"
+                            color: Theme.muted
+                            font.pixelSize: 9
+                        }
+                    }
+
+                    HoverHandler {
+                        id: columnHover
+                        cursorShape: modelData.key === "name"
+                                     ? Qt.ArrowCursor : Qt.PointingHandCursor
+                    }
+
+                    TapHandler {
+                        enabled: modelData.key !== "name"
+                        onTapped: page.toggleColumn(modelData.key)
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+
+                AppButton {
+                    text: "Сбросить"
+                    kind: "secondary"
+                    compact: true
+                    onClicked: page.resetColumns()
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Готово"
+                    compact: true
+                    onClicked: columnsPopup.close()
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: viewsPopup
+        parent: Overlay.overlay
+        width: 430
+        implicitHeight: 460
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(30, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    text: "Представления"
+                    color: Theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Закрыть"
+                    kind: "ghost"
+                    compact: true
+                    onClicked: viewsPopup.close()
+                }
+            }
+
+            Text {
+                text: "Сохраняют поиск, фильтры, сортировку и набор колонок."
+                color: Theme.muted
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            ListView {
+                id: viewsList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: page.views
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Rectangle {
+                    required property int index
+                    required property var modelData
+
+                    width: viewsList.width
+                    height: 56
+                    radius: 8
+                    color: viewHover.hovered ? Theme.track : "transparent"
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: page.applyView(modelData)
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 8
+                        spacing: 1
+
+                        Text {
+                            text: modelData.name
+                            color: Theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+
+                        Text {
+                            text: modelData.hint || (modelData.allUsers ? "Вся CRM" : "Проект")
+                            color: Theme.muted
+                            font.pixelSize: 10
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: String(modelData.id).startsWith("user-")
+                        text: "×"
+                        color: deleteViewHover.hovered ? Theme.danger : Theme.muted
+                        font.pixelSize: 16
+
+                        HoverHandler {
+                            id: deleteViewHover
+                            cursorShape: Qt.PointingHandCursor
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -6
+                            onClicked: page.deleteSavedView(modelData.id)
+                        }
+                    }
+
+                    HoverHandler {
+                        id: viewHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+                }
+            }
+
+            AppButton {
+                text: "Сохранить текущее представление"
+                kind: "secondary"
+                compact: true
+                Layout.fillWidth: true
+                onClicked: {
+                    viewsPopup.close();
+                    saveViewPopup.open();
+                }
+            }
+        }
+    }
+
+    Popup {
+        id: saveViewPopup
+        parent: Overlay.overlay
+        width: 400
+        implicitHeight: saveViewContent.implicitHeight + 36
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(30, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            id: saveViewContent
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 10
+
+            Text {
+                text: "Новое представление"
+                color: Theme.text
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                Layout.fillWidth: true
+            }
+
+            AppTextField {
+                id: viewNameField
+                Layout.fillWidth: true
+                placeholderText: "Например, «Мои новые участники»"
+                onAccepted: page.saveCurrentView(text)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                AppButton {
+                    text: "Отмена"
+                    kind: "secondary"
+                    compact: true
+                    onClicked: saveViewPopup.close()
+                }
+
+                AppButton {
+                    text: "Сохранить"
+                    compact: true
+                    enabled: viewNameField.text.trim().length > 0
+                    onClicked: page.saveCurrentView(viewNameField.text)
+                }
+            }
+        }
+
+        onOpened: {
+            viewNameField.text = "";
+            Qt.callLater(function() { viewNameField.forceActiveFocus(); });
+        }
+    }
+
+    Popup {
+        id: tagPopup
+        parent: Overlay.overlay
+        width: 380
+        implicitHeight: 440
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        x: parent ? Math.round((parent.width - width) / 2) : 0
+        y: parent ? Math.round(Math.max(30, (parent.height - height) / 2)) : 40
+
+        background: Rectangle {
+            color: Theme.card
+            radius: Theme.radius
+            border.width: 1
+            border.color: Theme.border
+        }
+
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 18
+            spacing: 10
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    text: "Добавить тег"
+                    color: Theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    text: "Выбрано: " + page.selectedCount
+                    color: Theme.muted
+                    font.pixelSize: 10
+                }
+            }
+
+            AppTextField {
+                id: tagFilterField
+                Layout.fillWidth: true
+                placeholderText: "Найти тег"
+            }
+
+            Text {
+                text: "Тег добавляется локально и не меняет данные CRM."
+                color: Theme.muted
+                font.pixelSize: 10
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            ListView {
+                id: tagList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: controller.tags
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+
+                delegate: Rectangle {
+                    required property int index
+                    required property string name
+                    required property int tagId
+
+                    width: tagList.width
+                    height: name.toLocaleLowerCase().indexOf(tagFilterField.text.trim().toLocaleLowerCase()) >= 0
+                            ? 36 : 0
+                    visible: height > 0
+                    radius: 7
+                    color: tagHover.hovered ? Theme.track : "transparent"
+
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        text: name
+                        color: Theme.text
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    HoverHandler {
+                        id: tagHover
+                        cursorShape: Qt.PointingHandCursor
+                    }
+
+                    TapHandler {
+                        onTapped: page.assignTag(tagId)
+                    }
+                }
+            }
+
+            AppButton {
+                text: "Отмена"
+                kind: "secondary"
+                compact: true
+                Layout.fillWidth: true
+                onClicked: tagPopup.close()
+            }
+        }
+
+        onOpened: tagFilterField.text = ""
+    }
+
     Timer {
         id: searchTimer
         interval: 250
@@ -1070,7 +2442,9 @@ Item {
 
     Shortcut {
         sequence: "Escape"
-        enabled: page.detailOpen && !deleteNoteDialog.opened
+        enabled: page.detailOpen && !deleteNoteDialog.opened && !filtersPopup.opened
+                 && !columnsPopup.opened && !viewsPopup.opened && !saveViewPopup.opened
+                 && !tagPopup.opened
         onActivated: page.closeParticipant()
     }
 
@@ -1091,5 +2465,16 @@ Item {
         defaultSuffix: "csv"
         currentFile: "participants-" + Qt.formatDate(new Date(), "yyyy-MM-dd") + ".csv"
         onAccepted: controller.exportCsv(selectedFile)
+    }
+
+    FileDialog {
+        id: selectionSaveDialog
+        title: "Экспорт выбранных участников"
+        fileMode: FileDialog.SaveFile
+        nameFilters: ["CSV (*.csv)"]
+        defaultSuffix: "csv"
+        currentFile: "participants-selection-"
+                     + Qt.formatDate(new Date(), "yyyy-MM-dd") + ".csv"
+        onAccepted: controller.exportCsvSelection(page.pendingSelectionIds, selectedFile)
     }
 }

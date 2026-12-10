@@ -79,6 +79,19 @@ const QStringList kSchema = {
     QStringLiteral(
         "CREATE INDEX IF NOT EXISTS idx_participant_notes_user ON participant_notes(user_id)"),
     QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS local_user_tags ("
+        " user_id INTEGER NOT NULL,"
+        " tag_id INTEGER NOT NULL,"
+        " added_at TEXT NOT NULL,"
+        " PRIMARY KEY (user_id, tag_id)"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS participant_work ("
+        " user_id INTEGER PRIMARY KEY,"
+        " in_work INTEGER NOT NULL DEFAULT 0,"
+        " updated_at TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
         "CREATE TABLE IF NOT EXISTS client_statuses ("
         " id INTEGER PRIMARY KEY,"
         " name TEXT NOT NULL"
@@ -993,6 +1006,111 @@ bool Database::deleteNote(qint64 noteId)
         return false;
     }
     return query.numRowsAffected() > 0;
+}
+
+QHash<qint64, QStringList> Database::localTagsForUsers(const QVector<qint64> &userIds) const
+{
+    QHash<qint64, QStringList> result;
+    if (!isOpen() || userIds.isEmpty())
+        return result;
+
+    QStringList ids;
+    ids.reserve(userIds.size());
+    for (qint64 id : userIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT lut.user_id, t.name FROM local_user_tags lut "
+        "JOIN tags t ON t.id = lut.tag_id "
+        "WHERE lut.user_id IN (%1) ORDER BY t.name")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql))
+        return result;
+
+    while (query.next())
+        result[query.value(0).toLongLong()].append(query.value(1).toString());
+    return result;
+}
+
+QSet<qint64> Database::inWorkUserIds() const
+{
+    QSet<qint64> result;
+    if (!isOpen())
+        return result;
+
+    QSqlQuery query(db_);
+    if (!query.exec(QStringLiteral(
+            "SELECT user_id FROM participant_work WHERE in_work = 1")))
+        return result;
+    while (query.next())
+        result.insert(query.value(0).toLongLong());
+    return result;
+}
+
+bool Database::addLocalTags(const QVector<qint64> &userIds, qint64 tagId)
+{
+    if (!isOpen() || userIds.isEmpty() || tagId <= 0)
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO local_user_tags(user_id, tag_id, added_at) VALUES (?, ?, ?)"));
+    for (qint64 userId : userIds) {
+        query.bindValue(0, userId);
+        query.bindValue(1, tagId);
+        query.bindValue(2, nowIso());
+        if (!query.exec()) {
+            setError(query.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+    return true;
+}
+
+bool Database::setUsersInWork(const QVector<qint64> &userIds, bool inWork)
+{
+    if (!isOpen() || userIds.isEmpty())
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery query(db_);
+    query.prepare(inWork
+                      ? QStringLiteral(
+                            "INSERT OR REPLACE INTO participant_work(user_id, in_work, updated_at) "
+                            "VALUES (?, 1, ?)")
+                      : QStringLiteral("DELETE FROM participant_work WHERE user_id = ?"));
+    for (qint64 userId : userIds) {
+        query.bindValue(0, userId);
+        if (inWork)
+            query.bindValue(1, nowIso());
+        if (!query.exec()) {
+            setError(query.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+    return true;
 }
 
 QVector<QDate> Database::createdDatesForTags(const QVector<qint64> &tagIds) const

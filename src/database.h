@@ -55,6 +55,11 @@ public:
     bool updateNote(qint64 noteId, const QString &body);
     bool deleteNote(qint64 noteId);
 
+    QHash<qint64, QStringList> localTagsForUsers(const QVector<qint64> &userIds) const;
+    QSet<qint64> inWorkUserIds() const;
+    bool addLocalTags(const QVector<qint64> &userIds, qint64 tagId);
+    bool setUsersInWork(const QVector<qint64> &userIds, bool inWork);
+
     QVector<QDate> createdDatesForTags(const QVector<qint64> &tagIds) const;
     QVector<QDate> allUserCreatedDates() const;
     QVector<QDate> projectCreatedDates() const;

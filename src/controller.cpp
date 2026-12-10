@@ -16,6 +16,7 @@
 namespace {
 
 constexpr int kMaxHistoryDays = 730;
+constexpr int kParticipantPageSize = 200;
 
 QStringList idsToStrings(const QVector<qint64> &ids)
 {
@@ -37,6 +38,25 @@ QVector<qint64> stringsToIds(const QStringList &values)
             ids.append(id);
     }
     return ids;
+}
+
+QVector<qint64> variantIds(const QVariantList &values)
+{
+    QVector<qint64> ids;
+    ids.reserve(values.size());
+    for (const QVariant &value : values) {
+        bool ok = false;
+        const qint64 id = value.toLongLong(&ok);
+        if (ok && id > 0)
+            ids.append(id);
+    }
+    return ids;
+}
+
+QString normalizedFilter(const QVariantMap &filters, const QString &key)
+{
+    const QString value = filters.value(key).toString().trimmed();
+    return value.isEmpty() ? QStringLiteral("all") : value;
 }
 
 QDate startOfMonth(const QDate &date)
@@ -515,7 +535,9 @@ void DashboardController::reloadParticipants()
         userIds.append(row.id);
 
     const QHash<qint64, QVector<UserTag>> tagMap = db_.tagsForUsers(userIds);
+    const QHash<qint64, QStringList> localTagMap = db_.localTagsForUsers(userIds);
     const QHash<qint64, int> noteCounts = db_.noteCounts();
+    const QSet<qint64> inWork = db_.inWorkUserIds();
 
     QSet<qint64> projectTagIds;
     for (qint64 id : tags_.allIds())
@@ -523,17 +545,72 @@ void DashboardController::reloadParticipants()
 
     struct RankedRow
     {
-        UserRow row;
+        ParticipantRow item;
         int score = 0;
     };
 
     QVector<RankedRow> matched;
     matched.reserve(rows.size());
     for (const UserRow &row : rows) {
-        const SearchFields fields = buildSearchFields(row, tagMap.value(row.id));
+        SearchFields fields = buildSearchFields(row, tagMap.value(row.id));
+        const QStringList localTags = localTagMap.value(row.id);
+        if (!localTags.isEmpty()) {
+            const QString localText = normalizeSearchText(localTags.join(QLatin1Char(' ')));
+            fields.tags += QLatin1Char(' ') + localText;
+            fields.haystack += QLatin1Char(' ') + localText;
+        }
         if (!matchesSearch(fields, searchTokens_))
             continue;
-        matched.append({row, searchScore(fields, searchTokens_)});
+
+        ParticipantRow item;
+        item.id = row.id;
+        item.createdAt = row.createdAt;
+        item.name = row.name.trimmed().isEmpty() ? QStringLiteral("Без имени") : row.name;
+        item.city = row.city.trimmed().isEmpty() ? QStringLiteral("Не указан") : row.city;
+        item.birthday = row.birthday;
+        item.age = ageFromBirthday(row.birthday);
+        item.ageGroup = ageGroupKey(item.age);
+
+        if (row.sex == QLatin1String("1"))
+            item.sex = QStringLiteral("Мужской");
+        else if (row.sex == QLatin1String("2"))
+            item.sex = QStringLiteral("Женский");
+        else
+            item.sex = QStringLiteral("Не указан");
+
+        item.status = referenceLabel(clientStatuses_, row.clientStateId);
+        item.advSource = referenceLabel(advSources_, row.advSourceId);
+        item.createSource = referenceLabel(createSources_, row.createSourceId);
+
+        QStringList contacts;
+        if (!row.phone.trimmed().isEmpty())
+            contacts.append(row.phone.trimmed());
+        if (!row.email.trimmed().isEmpty())
+            contacts.append(row.email.trimmed());
+        item.contactText = contacts.join(QStringLiteral(" · "));
+
+        item.isProject = false;
+        item.projectActivities = 0;
+        item.notesCount = noteCounts.value(row.id, 0);
+        item.inWork = inWork.contains(row.id);
+        QSet<QString> knownTags;
+        for (const UserTag &tag : tagMap.value(row.id)) {
+            item.tags.append(tag.name);
+            knownTags.insert(tag.name);
+            if (projectTagIds.contains(tag.id)) {
+                item.isProject = true;
+                ++item.projectActivities;
+            }
+        }
+        for (const QString &localTag : localTags) {
+            if (!knownTags.contains(localTag))
+                item.tags.append(QStringLiteral("• ") + localTag);
+        }
+
+        if (!matchesParticipantFilters(item))
+            continue;
+
+        matched.append({item, searchScore(fields, searchTokens_)});
     }
 
     if (!searchAllUsers_ && matched.isEmpty() && !searchTokens_.isEmpty()) {
@@ -565,60 +642,179 @@ void DashboardController::reloadParticipants()
     QCollator collator{locale};
     collator.setCaseSensitivity(Qt::CaseInsensitive);
     collator.setNumericMode(true);
-    std::sort(matched.begin(), matched.end(), [&collator](const RankedRow &left, const RankedRow &right) {
-        if (left.score != right.score)
-            return left.score > right.score;
-        const int result = collator.compare(left.row.name, right.row.name);
-        if (result != 0)
-            return result < 0;
-        return left.row.id < right.row.id;
+
+    const auto isMissing = [](const QString &value) {
+        const QString text = value.trimmed();
+        return text.isEmpty() || text == QStringLiteral("Не указан")
+            || text == QStringLiteral("—");
+    };
+    const auto compareText = [&collator, &isMissing](const QString &left, const QString &right) {
+        const bool leftMissing = isMissing(left);
+        const bool rightMissing = isMissing(right);
+        if (leftMissing != rightMissing)
+            return leftMissing ? 1 : -1;
+        return collator.compare(left, right);
+    };
+    const auto compareInt = [](int left, int right) {
+        const bool leftMissing = left < 0;
+        const bool rightMissing = right < 0;
+        if (leftMissing != rightMissing)
+            return leftMissing ? 1 : -1;
+        return left < right ? -1 : (left > right ? 1 : 0);
+    };
+    const auto compareDate = [](const QDateTime &left, const QDateTime &right) {
+        if (left.isValid() != right.isValid())
+            return left.isValid() ? -1 : 1;
+        if (left == right)
+            return 0;
+        return left < right ? -1 : 1;
+    };
+    const auto compareBool = [](bool left, bool right) {
+        return left == right ? 0 : (left ? 1 : -1);
+    };
+    const auto isMissingFor = [&](const ParticipantRow &item) {
+        if (sortKey_ == QLatin1String("city"))
+            return isMissing(item.city);
+        if (sortKey_ == QLatin1String("age"))
+            return item.age < 0;
+        if (sortKey_ == QLatin1String("sex"))
+            return isMissing(item.sex);
+        if (sortKey_ == QLatin1String("status"))
+            return isMissing(item.status);
+        if (sortKey_ == QLatin1String("advSource"))
+            return isMissing(item.advSource);
+        if (sortKey_ == QLatin1String("tags"))
+            return item.tags.isEmpty();
+        if (sortKey_ == QLatin1String("createdAt"))
+            return !item.createdAt.isValid();
+        return false;
+    };
+
+    std::sort(matched.begin(), matched.end(), [&](const RankedRow &left,
+                                                  const RankedRow &right) {
+        if (sortKey_ != QLatin1String("relevance")) {
+            const bool leftMissing = isMissingFor(left.item);
+            const bool rightMissing = isMissingFor(right.item);
+            if (leftMissing != rightMissing)
+                return !leftMissing;
+        }
+
+        int compared = 0;
+        if (sortKey_ == QLatin1String("relevance")) {
+            if (left.score != right.score)
+                compared = left.score < right.score ? 1 : -1;
+        } else if (sortKey_ == QLatin1String("name")) {
+            compared = compareText(left.item.name, right.item.name);
+        } else if (sortKey_ == QLatin1String("city")) {
+            compared = compareText(left.item.city, right.item.city);
+        } else if (sortKey_ == QLatin1String("age")) {
+            compared = compareInt(left.item.age, right.item.age);
+        } else if (sortKey_ == QLatin1String("sex")) {
+            compared = compareText(left.item.sex, right.item.sex);
+        } else if (sortKey_ == QLatin1String("status")) {
+            compared = compareText(left.item.status, right.item.status);
+        } else if (sortKey_ == QLatin1String("advSource")) {
+            compared = compareText(left.item.advSource, right.item.advSource);
+        } else if (sortKey_ == QLatin1String("tags")) {
+            compared = compareText(left.item.tags.join(QStringLiteral(", ")),
+                                   right.item.tags.join(QStringLiteral(", ")));
+        } else if (sortKey_ == QLatin1String("notes")) {
+            compared = compareInt(left.item.notesCount, right.item.notesCount);
+        } else if (sortKey_ == QLatin1String("isProject")) {
+            compared = compareBool(left.item.isProject, right.item.isProject);
+        } else if (sortKey_ == QLatin1String("inWork")) {
+            compared = compareBool(left.item.inWork, right.item.inWork);
+        } else if (sortKey_ == QLatin1String("createdAt")) {
+            compared = compareDate(left.item.createdAt, right.item.createdAt);
+        }
+
+        if (compared == 0)
+            compared = compareText(left.item.name, right.item.name);
+        if (compared != 0)
+            return sortAscending_ ? compared < 0 : compared > 0;
+        return left.item.id < right.item.id;
     });
 
     participantRows_.reserve(matched.size());
-    for (const RankedRow &ranked : matched) {
-        const UserRow &row = ranked.row;
-        ParticipantRow item;
-        item.id = row.id;
-        item.name = row.name.trimmed().isEmpty() ? QStringLiteral("Без имени") : row.name;
-        item.city = row.city.trimmed().isEmpty() ? QStringLiteral("Не указан") : row.city;
-        item.birthday = row.birthday;
-        item.age = ageFromBirthday(row.birthday);
-        item.ageGroup = ageGroupKey(item.age);
+    for (const RankedRow &ranked : matched)
+        participantRows_.append(ranked.item);
 
-        if (row.sex == QLatin1String("1"))
-            item.sex = QStringLiteral("Мужской");
-        else if (row.sex == QLatin1String("2"))
-            item.sex = QStringLiteral("Женский");
-        else
-            item.sex = QStringLiteral("Не указан");
+    displayLimit_ = kParticipantPageSize;
+    updateParticipantModel();
+    emit participantsChanged();
+}
 
-        item.status = referenceLabel(clientStatuses_, row.clientStateId);
-        item.advSource = referenceLabel(advSources_, row.advSourceId);
-        item.createSource = referenceLabel(createSources_, row.createSourceId);
+void DashboardController::updateParticipantModel()
+{
+    const int count = qMin(displayLimit_, participantRows_.size());
+    participants_.setParticipants(participantRows_.mid(0, count));
+}
 
-        QStringList contacts;
-        if (!row.phone.trimmed().isEmpty())
-            contacts.append(row.phone.trimmed());
-        if (!row.email.trimmed().isEmpty())
-            contacts.append(row.email.trimmed());
-        item.contactText = contacts.join(QStringLiteral(" · "));
+bool DashboardController::matchesParticipantFilters(const ParticipantRow &row) const
+{
+    if (filterCity_ != QLatin1String("all") && row.city != filterCity_)
+        return false;
+    if (filterStatus_ != QLatin1String("all") && row.status != filterStatus_)
+        return false;
+    if (filterSource_ != QLatin1String("all") && row.advSource != filterSource_)
+        return false;
 
-        item.isProject = false;
-        item.projectActivities = 0;
-        item.notesCount = noteCounts.value(row.id, 0);
-        for (const UserTag &tag : tagMap.value(row.id)) {
-            item.tags.append(tag.name);
-            if (projectTagIds.contains(tag.id)) {
-                item.isProject = true;
-                ++item.projectActivities;
-            }
-        }
-
-        participantRows_.append(item);
+    if (filterSex_ != QLatin1String("all")) {
+        if (filterSex_ == QLatin1String("male") && row.sex != QStringLiteral("Мужской"))
+            return false;
+        if (filterSex_ == QLatin1String("female") && row.sex != QStringLiteral("Женский"))
+            return false;
+        if (filterSex_ == QLatin1String("unknown") && row.sex != QStringLiteral("Не указан"))
+            return false;
     }
 
-    participants_.setParticipants(participantRows_);
-    emit participantsChanged();
+    if (filterAge_ != QLatin1String("all")) {
+        if (filterAge_ == QLatin1String("unknown")) {
+            if (row.age >= 0)
+                return false;
+        } else {
+            if (row.age < 0)
+                return false;
+            if (filterAge_ == QLatin1String("under18") && row.age >= 18)
+                return false;
+            if (filterAge_ == QLatin1String("18-24") && (row.age < 18 || row.age > 24))
+                return false;
+            if (filterAge_ == QLatin1String("25-34") && (row.age < 25 || row.age > 34))
+                return false;
+            if (filterAge_ == QLatin1String("35-44") && (row.age < 35 || row.age > 44))
+                return false;
+            if (filterAge_ == QLatin1String("45-54") && (row.age < 45 || row.age > 54))
+                return false;
+            if (filterAge_ == QLatin1String("55-64") && (row.age < 55 || row.age > 64))
+                return false;
+            if (filterAge_ == QLatin1String("65+") && row.age < 65)
+                return false;
+        }
+    }
+
+    if (filterContacts_ == QLatin1String("yes") && row.contactText.isEmpty())
+        return false;
+    if (filterContacts_ == QLatin1String("no") && !row.contactText.isEmpty())
+        return false;
+    if (filterNotes_ == QLatin1String("yes") && row.notesCount <= 0)
+        return false;
+    if (filterNotes_ == QLatin1String("no") && row.notesCount > 0)
+        return false;
+    if (filterWork_ == QLatin1String("yes") && !row.inWork)
+        return false;
+    if (filterWork_ == QLatin1String("no") && row.inWork)
+        return false;
+
+    if (filterCreated_ != QLatin1String("all")) {
+        bool ok = false;
+        const int days = filterCreated_.toInt(&ok);
+        if (!ok || !row.createdAt.isValid())
+            return false;
+        if (row.createdAt.date() < QDate::currentDate().addDays(-days))
+            return false;
+    }
+
+    return true;
 }
 
 void DashboardController::configureTimers()
@@ -800,6 +996,244 @@ void DashboardController::setSearchAllUsers(bool allUsers)
     reloadParticipants();
 }
 
+QVariantMap DashboardController::participantFilters() const
+{
+    return {
+        {QStringLiteral("city"), filterCity_},
+        {QStringLiteral("age"), filterAge_},
+        {QStringLiteral("sex"), filterSex_},
+        {QStringLiteral("status"), filterStatus_},
+        {QStringLiteral("source"), filterSource_},
+        {QStringLiteral("contacts"), filterContacts_},
+        {QStringLiteral("notes"), filterNotes_},
+        {QStringLiteral("created"), filterCreated_},
+        {QStringLiteral("work"), filterWork_},
+    };
+}
+
+int DashboardController::activeFilterCount() const
+{
+    int count = 0;
+    const QVariantMap filters = participantFilters();
+    for (auto it = filters.cbegin(); it != filters.cend(); ++it) {
+        if (it.value().toString() != QLatin1String("all"))
+            ++count;
+    }
+    return count;
+}
+
+void DashboardController::setParticipantFilters(const QVariantMap &filters)
+{
+    const QString city = normalizedFilter(filters, QStringLiteral("city"));
+    const QString age = normalizedFilter(filters, QStringLiteral("age"));
+    const QString sex = normalizedFilter(filters, QStringLiteral("sex"));
+    const QString status = normalizedFilter(filters, QStringLiteral("status"));
+    const QString source = normalizedFilter(filters, QStringLiteral("source"));
+    const QString contacts = normalizedFilter(filters, QStringLiteral("contacts"));
+    const QString notes = normalizedFilter(filters, QStringLiteral("notes"));
+    const QString created = normalizedFilter(filters, QStringLiteral("created"));
+    const QString work = normalizedFilter(filters, QStringLiteral("work"));
+
+    if (city == filterCity_ && age == filterAge_ && sex == filterSex_
+        && status == filterStatus_ && source == filterSource_
+        && contacts == filterContacts_ && notes == filterNotes_
+        && created == filterCreated_ && work == filterWork_) {
+        return;
+    }
+
+    filterCity_ = city;
+    filterAge_ = age;
+    filterSex_ = sex;
+    filterStatus_ = status;
+    filterSource_ = source;
+    filterContacts_ = contacts;
+    filterNotes_ = notes;
+    filterCreated_ = created;
+    filterWork_ = work;
+    displayLimit_ = kParticipantPageSize;
+
+    emit filtersChanged();
+    reloadParticipants();
+}
+
+void DashboardController::applyParticipantView(const QVariantMap &view)
+{
+    const QString search = view.value(QStringLiteral("search")).toString();
+    const bool allUsers = view.value(QStringLiteral("allUsers"), false).toBool();
+    const QVariantMap filters = view.value(QStringLiteral("filters")).toMap();
+    const QString sortKey = view.value(QStringLiteral("sortKey"),
+                                       QStringLiteral("relevance")).toString();
+    const bool sortAscending = view.value(QStringLiteral("sortAscending"), true).toBool();
+
+    search_ = search;
+    searchAllUsers_ = allUsers;
+    settings_.setSearchAllUsers(allUsers);
+
+    filterCity_ = normalizedFilter(filters, QStringLiteral("city"));
+    filterAge_ = normalizedFilter(filters, QStringLiteral("age"));
+    filterSex_ = normalizedFilter(filters, QStringLiteral("sex"));
+    filterStatus_ = normalizedFilter(filters, QStringLiteral("status"));
+    filterSource_ = normalizedFilter(filters, QStringLiteral("source"));
+    filterContacts_ = normalizedFilter(filters, QStringLiteral("contacts"));
+    filterNotes_ = normalizedFilter(filters, QStringLiteral("notes"));
+    filterCreated_ = normalizedFilter(filters, QStringLiteral("created"));
+    filterWork_ = normalizedFilter(filters, QStringLiteral("work"));
+
+    sortKey_ = sortKey.isEmpty() ? QStringLiteral("relevance") : sortKey;
+    sortAscending_ = sortAscending;
+    displayLimit_ = kParticipantPageSize;
+
+    emit searchScopeChanged();
+    emit filtersChanged();
+    emit sortChanged();
+    reloadParticipants();
+}
+
+QVariantMap DashboardController::filterOptions() const
+{
+    QVariantMap result;
+    QSet<QString> cities;
+    QSet<QString> statuses;
+    QSet<QString> sources;
+
+    if (db_.isOpen()) {
+        const QVector<UserRow> rows = searchAllUsers_
+            ? db_.allUsers()
+            : db_.selectedUsers(selectedIds_);
+        for (const UserRow &row : rows) {
+            const QString city = row.city.trimmed();
+            cities.insert(city.isEmpty() ? QStringLiteral("Не указан") : city);
+            statuses.insert(referenceLabel(clientStatuses_, row.clientStateId));
+            sources.insert(referenceLabel(advSources_, row.advSourceId));
+        }
+    }
+
+    const QLocale locale{QLocale::Russian};
+    QCollator collator{locale};
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    collator.setNumericMode(true);
+
+    auto sortedValues = [&collator](QSet<QString> values) {
+        QStringList list(values.cbegin(), values.cend());
+        std::sort(list.begin(), list.end(), [&collator](const QString &left,
+                                                        const QString &right) {
+            return collator.compare(left, right) < 0;
+        });
+        return list;
+    };
+
+    result.insert(QStringLiteral("cities"), sortedValues(cities));
+    result.insert(QStringLiteral("statuses"), sortedValues(statuses));
+    result.insert(QStringLiteral("sources"), sortedValues(sources));
+    return result;
+}
+
+void DashboardController::setSort(const QString &key, bool ascending)
+{
+    static const QSet<QString> keys = {
+        QStringLiteral("relevance"), QStringLiteral("name"), QStringLiteral("city"),
+        QStringLiteral("age"), QStringLiteral("sex"), QStringLiteral("status"),
+        QStringLiteral("advSource"), QStringLiteral("tags"), QStringLiteral("notes"),
+        QStringLiteral("isProject"), QStringLiteral("inWork"), QStringLiteral("createdAt"),
+    };
+    const QString normalized = keys.contains(key) ? key : QStringLiteral("relevance");
+    if (sortKey_ == normalized && sortAscending_ == ascending)
+        return;
+    sortKey_ = normalized;
+    sortAscending_ = ascending;
+    displayLimit_ = kParticipantPageSize;
+    emit sortChanged();
+    reloadParticipants();
+}
+
+void DashboardController::showMoreParticipants()
+{
+    if (displayLimit_ >= participantRows_.size())
+        return;
+
+    const int previous = participants_.rowCount();
+    displayLimit_ += kParticipantPageSize;
+    const int count = qMin(displayLimit_, participantRows_.size());
+    if (count > previous)
+        participants_.appendParticipants(participantRows_.mid(previous, count - previous));
+    emit participantsChanged();
+}
+
+QVariantList DashboardController::participantIds() const
+{
+    QVariantList result;
+    result.reserve(participantRows_.size());
+    for (const ParticipantRow &row : participantRows_)
+        result.append(row.id);
+    return result;
+}
+
+void DashboardController::setParticipantsInWork(const QVariantList &ids, bool inWork)
+{
+    const QVector<qint64> userIds = variantIds(ids);
+    if (userIds.isEmpty())
+        return;
+    if (!db_.setUsersInWork(userIds, inWork)) {
+        emit toast(QStringLiteral("Не удалось изменить отметку: %1").arg(db_.lastError()), true);
+        return;
+    }
+
+    reloadParticipants();
+    emit toast(inWork
+                   ? QStringLiteral("Отмечено «в работе»: %1").arg(userIds.size())
+                   : QStringLiteral("Снята отметка «в работе»: %1").arg(userIds.size()),
+               false);
+}
+
+bool DashboardController::addLocalTagToParticipants(const QVariantList &ids, qint64 tagId)
+{
+    const QVector<qint64> userIds = variantIds(ids);
+    if (userIds.isEmpty() || tagId <= 0)
+        return false;
+
+    QString name;
+    for (const TagRow &tag : allTags_) {
+        if (tag.id == tagId) {
+            name = tag.name;
+            break;
+        }
+    }
+    if (name.isEmpty()) {
+        emit toast(QStringLiteral("Тег не найден среди загруженных тегов CRM."), true);
+        return false;
+    }
+
+    if (!db_.addLocalTags(userIds, tagId)) {
+        emit toast(QStringLiteral("Не удалось добавить тег: %1").arg(db_.lastError()), true);
+        return false;
+    }
+
+    reloadParticipants();
+    emit toast(QStringLiteral("Тег «%1» добавлен участникам: %2").arg(name).arg(userIds.size()),
+               false);
+    return true;
+}
+
+void DashboardController::exportCsvSelection(const QVariantList &ids, const QUrl &fileUrl)
+{
+    QSet<qint64> selected;
+    for (qint64 id : variantIds(ids))
+        selected.insert(id);
+
+    QVector<ParticipantRow> rows;
+    rows.reserve(selected.size());
+    for (const ParticipantRow &row : participantRows_) {
+        if (selected.contains(row.id))
+            rows.append(row);
+    }
+
+    if (rows.isEmpty()) {
+        emit toast(QStringLiteral("Не выбраны участники для экспорта."), true);
+        return;
+    }
+    writeParticipantsCsv(rows, fileUrl);
+}
+
 QVariantList DashboardController::quickSearch(const QString &query, int limit) const
 {
     QVariantList result;
@@ -814,13 +1248,16 @@ QVariantList DashboardController::quickSearch(const QString &query, int limit) c
         userIds.append(row.id);
 
     const QHash<qint64, QVector<UserTag>> tagMap = db_.tagsForUsers(userIds);
+    const QHash<qint64, QStringList> localTagMap = db_.localTagsForUsers(userIds);
     const QHash<qint64, int> noteCounts = db_.noteCounts();
+    const QSet<qint64> inWork = db_.inWorkUserIds();
     const QVector<qint64> projectTagIds = tags_.allIds();
 
     struct Match
     {
         UserRow row;
         QVector<UserTag> tags;
+        QStringList localTags;
         int score = 0;
         bool isProject = false;
     };
@@ -828,13 +1265,20 @@ QVariantList DashboardController::quickSearch(const QString &query, int limit) c
     QVector<Match> matches;
     for (const UserRow &row : rows) {
         const QVector<UserTag> userTags = tagMap.value(row.id);
-        const SearchFields fields = buildSearchFields(row, userTags);
+        const QStringList localTags = localTagMap.value(row.id);
+        SearchFields fields = buildSearchFields(row, userTags);
+        if (!localTags.isEmpty()) {
+            const QString localText = normalizeSearchText(localTags.join(QLatin1Char(' ')));
+            fields.tags += QLatin1Char(' ') + localText;
+            fields.haystack += QLatin1Char(' ') + localText;
+        }
         if (!matchesSearch(fields, tokens))
             continue;
 
         Match match;
         match.row = row;
         match.tags = userTags;
+        match.localTags = localTags;
         match.score = searchScore(fields, tokens);
         for (const UserTag &tag : userTags) {
             if (projectTagIds.contains(tag.id)) {
@@ -865,9 +1309,16 @@ QVariantList DashboardController::quickSearch(const QString &query, int limit) c
     for (int i = 0; i < matches.size() && i < count; ++i) {
         const Match &match = matches.at(i);
         QStringList tags;
-        tags.reserve(match.tags.size());
-        for (const UserTag &tag : match.tags)
+        QSet<QString> knownTags;
+        tags.reserve(match.tags.size() + match.localTags.size());
+        for (const UserTag &tag : match.tags) {
             tags.append(tag.name);
+            knownTags.insert(tag.name);
+        }
+        for (const QString &tag : match.localTags) {
+            if (!knownTags.contains(tag))
+                tags.append(QStringLiteral("• ") + tag);
+        }
 
         QStringList contacts;
         if (!match.row.phone.trimmed().isEmpty())
@@ -884,6 +1335,7 @@ QVariantList DashboardController::quickSearch(const QString &query, int limit) c
         item.insert(QStringLiteral("contacts"), contacts.join(QStringLiteral(" · ")));
         item.insert(QStringLiteral("tags"), tags.join(QStringLiteral(", ")));
         item.insert(QStringLiteral("isProject"), match.isProject);
+        item.insert(QStringLiteral("inWork"), inWork.contains(match.row.id));
         item.insert(QStringLiteral("notesCount"), noteCounts.value(match.row.id, 0));
         result.append(item);
     }
@@ -974,12 +1426,14 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
     QVector<qint64> ids;
     ids.append(userId);
     const QVector<UserTag> userTags = db_.tagsForUsers(ids).value(userId);
+    const QStringList localTags = db_.localTagsForUsers(ids).value(userId);
 
     QSet<qint64> projectTagIds;
     for (qint64 id : tags_.allIds())
         projectTagIds.insert(id);
 
     QVariantList tags;
+    QSet<QString> knownTags;
     int projectActivities = 0;
     bool isProject = false;
     for (const UserTag &tag : userTags) {
@@ -988,10 +1442,19 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
         tagMap.insert(QStringLiteral("name"), tag.name);
         tagMap.insert(QStringLiteral("project"), project);
         tags.append(tagMap);
+        knownTags.insert(tag.name);
         if (project) {
             isProject = true;
             ++projectActivities;
         }
+    }
+    for (const QString &localTag : localTags) {
+        if (knownTags.contains(localTag))
+            continue;
+        QVariantMap tagMap;
+        tagMap.insert(QStringLiteral("name"), QStringLiteral("• ") + localTag);
+        tagMap.insert(QStringLiteral("project"), false);
+        tags.append(tagMap);
     }
 
     const int age = ageFromBirthday(row.birthday);
@@ -1034,6 +1497,7 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
                       : QStringLiteral("—"));
     detail.insert(QStringLiteral("tags"), tags);
     detail.insert(QStringLiteral("isProject"), isProject);
+    detail.insert(QStringLiteral("inWork"), db_.inWorkUserIds().contains(userId));
     detail.insert(QStringLiteral("projectActivities"), projectActivities);
 
     const QVector<NoteRow> noteRows = db_.notesForUser(userId);
@@ -1168,26 +1632,37 @@ void DashboardController::exportCsv(const QUrl &fileUrl)
         emit toast(QStringLiteral("Нет данных для экспорта."), true);
         return;
     }
+    writeParticipantsCsv(participantRows_, fileUrl);
+}
+
+bool DashboardController::writeParticipantsCsv(const QVector<ParticipantRow> &rows,
+                                                const QUrl &fileUrl)
+{
+    if (rows.isEmpty()) {
+        emit toast(QStringLiteral("Нет данных для экспорта."), true);
+        return false;
+    }
     if (!fileUrl.isLocalFile()) {
         emit toast(QStringLiteral("Не удалось определить путь для сохранения файла."), true);
-        return;
+        return false;
     }
 
     QFile file(fileUrl.toLocalFile());
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         emit toast(QStringLiteral("Не удалось открыть файл: %1").arg(file.errorString()), true);
-        return;
+        return false;
     }
 
     QStringList lines;
     lines.append(QStringLiteral(
-        "ID;ФИО;В проекте;Город;Возраст;Возрастная группа;Пол;Статус клиента;Источник;"
-        "Способ заведения;Активности;Теги"));
+        "ID;ФИО;В работе;В проекте;Город;Возраст;Возрастная группа;Пол;Статус клиента;"
+        "Источник;Способ заведения;Активности;Теги"));
 
-    for (const ParticipantRow &row : participantRows_) {
+    for (const ParticipantRow &row : rows) {
         QStringList cells;
         cells << QString::number(row.id);
         cells << csvCell(row.name);
+        cells << (row.inWork ? QStringLiteral("Да") : QStringLiteral("Нет"));
         cells << (row.isProject ? QStringLiteral("Да") : QStringLiteral("Нет"));
         cells << csvCell(row.city);
         cells << (row.age >= 0 ? QString::number(row.age) : QString());
@@ -1205,7 +1680,7 @@ void DashboardController::exportCsv(const QUrl &fileUrl)
         + (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8();
     if (file.write(payload) < 0) {
         emit toast(QStringLiteral("Не удалось записать файл: %1").arg(file.errorString()), true);
-        return;
+        return false;
     }
     file.close();
 #ifdef Q_OS_UNIX
@@ -1213,7 +1688,8 @@ void DashboardController::exportCsv(const QUrl &fileUrl)
                           QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 #endif
 
-    emit toast(QStringLiteral("Экспортировано участников: %1").arg(participantRows_.size()), false);
+    emit toast(QStringLiteral("Экспортировано участников: %1").arg(rows.size()), false);
+    return true;
 }
 
 void DashboardController::exportHistoryCsv(const QUrl &fileUrl, const QVariantMap &history)
