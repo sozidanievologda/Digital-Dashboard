@@ -24,6 +24,7 @@ Item {
     property var hiddenColumns: ({})
     property var columnWeights: ({})
     property var pendingSelectionIds: []
+    property int pendingDeleteParticipantId: 0
     property bool suppressSearch: false
     property bool uiReady: false
 
@@ -57,6 +58,41 @@ Item {
 
         function onSearchScopeChanged() {
             page.refreshFilterOptions();
+        }
+
+        function onParticipantMutationFinished(ok, message, userId, operation) {
+            if (operation === "delete") {
+                page.pendingDeleteParticipantId = 0;
+                if (ok) {
+                    if (page.detailUserId === userId)
+                        page.closeParticipant();
+                    page.clearSelection();
+                }
+                return;
+            }
+
+            if (participantEditor.opened) {
+                if (ok)
+                    participantEditor.close();
+                else
+                    participantEditor.showError(message);
+            }
+            if (!ok)
+                return;
+
+            if (operation === "create") {
+                page.clearSelection();
+                page.suppressSearch = true;
+                searchField.text = "";
+                page.suppressSearch = false;
+                searchTimer.stop();
+                controller.setSearch("");
+                controller.setSearchAllUsers(true);
+                controller.setParticipantFilters(page.defaultFilters());
+                Qt.callLater(function() { page.openParticipant(userId); });
+            } else if (page.detailUserId === userId) {
+                page.refreshDetail();
+            }
         }
     }
 
@@ -101,6 +137,33 @@ Item {
 
     function refreshDetail() {
         detail = controller.participantDetail(detailUserId);
+    }
+
+    function openCreateParticipant() {
+        participantEditor.openCreate();
+    }
+
+    function openParticipantEditor() {
+        if (!page.detail.id)
+            return;
+        participantEditor.openEdit(page.detail);
+    }
+
+    function requestDeleteParticipant() {
+        if (!page.detail.id)
+            return;
+        page.pendingDeleteParticipantId = page.detail.id;
+        deleteParticipantDialog.ask(
+            "Удалить участника?",
+            "Карточка «" + (page.detail.name || "Без имени") + "» будет удалена из CRM "
+            + "и локальной базы. Локальные заметки тоже будут удалены.",
+            "Удалить", true);
+    }
+
+    function confirmDeleteParticipant() {
+        if (page.pendingDeleteParticipantId <= 0)
+            return;
+        controller.deleteParticipant(page.pendingDeleteParticipantId);
     }
 
     function toggleDetailWork() {
@@ -713,6 +776,15 @@ Item {
                 enabled: controller.participantTotal > 0
                 onClicked: saveDialog.open()
             }
+
+            AppButton {
+                text: "Добавить"
+                compact: true
+                enabled: controller.apiKeyConfigured
+                onClicked: participantEditor.openCreate()
+                ToolTip.visible: hovered && !controller.apiKeyConfigured
+                ToolTip.text: "Укажите API-ключ CRM в настройках"
+            }
         }
 
         Card {
@@ -1276,18 +1348,52 @@ Item {
                     }
 
                     AppButton {
-                        text: page.detail.inWork ? "Снять" : "В работу"
+                        text: "×"
+                        kind: "ghost"
+                        compact: true
+                        implicitWidth: 32
+                        onClicked: page.closeParticipant()
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    AppButton {
+                        text: "Изменить"
+                        kind: "secondary"
+                        compact: true
+                        enabled: controller.apiKeyConfigured
+                             && !controller.participantMutationBusy
+                        onClicked: page.openParticipantEditor()
+                    }
+
+                    AppButton {
+                        text: page.detail.inWork ? "Снять «в работе»" : "В работу"
                         kind: "secondary"
                         compact: true
                         onClicked: page.toggleDetailWork()
                     }
 
                     AppButton {
-                        text: "×"
-                        kind: "ghost"
+                        text: "Удалить"
+                        kind: "danger"
                         compact: true
-                        implicitWidth: 32
-                        onClicked: page.closeParticipant()
+                        enabled: controller.apiKeyConfigured
+                             && !controller.participantMutationBusy
+                        onClicked: page.requestDeleteParticipant()
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        visible: !controller.apiKeyConfigured
+                        text: "Для изменения нужен API-ключ"
+                        color: Theme.muted
+                        font.pixelSize: 10
                     }
                 }
 
@@ -2441,11 +2547,38 @@ Item {
     }
 
     Shortcut {
+        sequence: "Ctrl+N"
+        enabled: page.visible && controller.apiKeyConfigured && !participantEditor.opened
+        onActivated: participantEditor.openCreate()
+    }
+
+    Shortcut {
         sequence: "Escape"
         enabled: page.detailOpen && !deleteNoteDialog.opened && !filtersPopup.opened
                  && !columnsPopup.opened && !viewsPopup.opened && !saveViewPopup.opened
-                 && !tagPopup.opened
+                 && !tagPopup.opened && !participantEditor.opened
+                 && !deleteParticipantDialog.opened
         onActivated: page.closeParticipant()
+    }
+
+    ParticipantEditor {
+        id: participantEditor
+
+        onSaveRequested: function(data) {
+            participantEditor.busy = true;
+            if (participantEditor.editing)
+                controller.updateParticipant(participantEditor.userId, data);
+            else
+                controller.createParticipant(data);
+        }
+    }
+
+    ConfirmDialog {
+        id: deleteParticipantDialog
+        title: "Удалить участника?"
+        confirmText: "Удалить"
+        danger: true
+        onConfirmed: page.confirmDeleteParticipant()
     }
 
     ConfirmDialog {

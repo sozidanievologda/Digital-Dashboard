@@ -59,6 +59,21 @@ QString normalizedFilter(const QVariantMap &filters, const QString &key)
     return value.isEmpty() ? QStringLiteral("all") : value;
 }
 
+UserWriteData writeDataFromMap(const QVariantMap &values)
+{
+    UserWriteData data;
+    data.id = values.value(QStringLiteral("id")).toLongLong();
+    data.name = values.value(QStringLiteral("name")).toString().trimmed();
+    data.phone = values.value(QStringLiteral("phone")).toString().trimmed();
+    data.email = values.value(QStringLiteral("email")).toString().trimmed();
+    data.city = values.value(QStringLiteral("city")).toString().trimmed();
+    data.birthday = values.value(QStringLiteral("birthday")).toString().trimmed();
+    data.sex = values.value(QStringLiteral("sex")).toString().trimmed();
+    data.clientStateId = values.value(QStringLiteral("clientStateId"), -1).toInt();
+    data.advSourceId = values.value(QStringLiteral("advSourceId"), -1).toInt();
+    return data;
+}
+
 QDate startOfMonth(const QDate &date)
 {
     return QDate(date.year(), date.month(), 1);
@@ -302,6 +317,9 @@ DashboardController::DashboardController(QObject *parent)
             error.isEmpty(),
             error.isEmpty() ? QStringLiteral("Подключение установлено") : error);
     });
+
+    connect(&participantWatcher_, &QFutureWatcher<UserMutationResult>::finished,
+            this, [this]() { handleParticipantMutation(); });
 }
 
 DashboardController::~DashboardController()
@@ -1479,12 +1497,17 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
     detail.insert(QStringLiteral("contactText"), contacts.join(QStringLiteral(" · ")));
     detail.insert(QStringLiteral("city"),
                   row.city.trimmed().isEmpty() ? QStringLiteral("Не указан") : row.city);
-    detail.insert(QStringLiteral("birthday"), row.birthday);
+    const QDate birthday = parseIsoDate(row.birthday);
+    detail.insert(QStringLiteral("birthday"),
+                  birthday.isValid() ? birthday.toString(Qt::ISODate) : QString());
     detail.insert(QStringLiteral("age"), age);
     detail.insert(QStringLiteral("ageGroup"), ageGroupKey(age));
     detail.insert(QStringLiteral("sex"), sex);
+    detail.insert(QStringLiteral("sexId"), row.sex);
     detail.insert(QStringLiteral("status"), referenceLabel(clientStatuses_, row.clientStateId));
+    detail.insert(QStringLiteral("clientStateId"), row.clientStateId);
     detail.insert(QStringLiteral("advSource"), referenceLabel(advSources_, row.advSourceId));
+    detail.insert(QStringLiteral("advSourceId"), row.advSourceId);
     detail.insert(QStringLiteral("createSource"),
                   referenceLabel(createSources_, row.createSourceId));
     detail.insert(QStringLiteral("createdAt"),
@@ -1520,6 +1543,221 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
     detail.insert(QStringLiteral("notes"), notes);
     detail.insert(QStringLiteral("notesCount"), notes.size());
     return detail;
+}
+
+QVariantList DashboardController::referenceOptions(const QString &kind) const
+{
+    const QHash<qint64, QString> *map = nullptr;
+    if (kind == QLatin1String("status"))
+        map = &clientStatuses_;
+    else if (kind == QLatin1String("source"))
+        map = &advSources_;
+    if (!map)
+        return {};
+
+    QVector<QPair<qint64, QString>> rows;
+    rows.reserve(map->size());
+    for (auto it = map->cbegin(); it != map->cend(); ++it)
+        rows.append({it.key(), it.value()});
+
+    const QLocale locale{QLocale::Russian};
+    QCollator collator{locale};
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    std::sort(rows.begin(), rows.end(), [&collator](const auto &left, const auto &right) {
+        return collator.compare(left.second, right.second) < 0;
+    });
+
+    QVariantList result;
+    result.reserve(rows.size());
+    for (const auto &row : rows) {
+        QVariantMap option;
+        option.insert(QStringLiteral("value"), row.first);
+        option.insert(QStringLiteral("label"), row.second);
+        result.append(option);
+    }
+    return result;
+}
+
+void DashboardController::createParticipant(const QVariantMap &values)
+{
+    const UserWriteData data = writeDataFromMap(values);
+    if (data.name.isEmpty()) {
+        const QString error = QStringLiteral("Укажите ФИО участника.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, 0, QStringLiteral("create"));
+        return;
+    }
+    if (!data.birthday.isEmpty() && !parseIsoDate(data.birthday).isValid()) {
+        const QString error = QStringLiteral("Дата рождения должна быть в формате ГГГГ-ММ-ДД.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, 0, QStringLiteral("create"));
+        return;
+    }
+    startParticipantMutation(QStringLiteral("create"), data);
+}
+
+void DashboardController::updateParticipant(qint64 userId, const QVariantMap &values)
+{
+    if (userId <= 0)
+        return;
+
+    UserWriteData data = writeDataFromMap(values);
+    data.id = userId;
+    if (data.name.isEmpty()) {
+        const QString error = QStringLiteral("ФИО участника не может быть пустым.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, userId, QStringLiteral("update"));
+        return;
+    }
+    if (!data.birthday.isEmpty() && !parseIsoDate(data.birthday).isValid()) {
+        const QString error = QStringLiteral("Дата рождения должна быть в формате ГГГГ-ММ-ДД.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, userId, QStringLiteral("update"));
+        return;
+    }
+    startParticipantMutation(QStringLiteral("update"), data);
+}
+
+void DashboardController::deleteParticipant(qint64 userId)
+{
+    if (userId <= 0)
+        return;
+    UserWriteData data;
+    data.id = userId;
+    startParticipantMutation(QStringLiteral("delete"), data);
+}
+
+void DashboardController::startParticipantMutation(const QString &operation,
+                                                    const UserWriteData &data)
+{
+    if (participantMutationBusy_) {
+        const QString error = QStringLiteral("Дождитесь завершения предыдущей операции.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, data.id, operation);
+        return;
+    }
+    if (!apiKeyConfigured()) {
+        const QString error = QStringLiteral("Сначала укажите API-ключ CRM в настройках.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, data.id, operation);
+        return;
+    }
+
+    participantMutationBusy_ = true;
+    participantMutationOperation_ = operation;
+    participantMutationId_ = data.id;
+    participantMutationData_ = data;
+    emit participantMutationBusyChanged();
+
+    const SyncConfig config = settings_.syncConfig();
+    participantWatcher_.setFuture(QtConcurrent::run([config, operation, data]() {
+        CrmClient client(config);
+        UserMutationResult result;
+        QString error;
+        if (operation == QLatin1String("create")) {
+            UserRow created;
+            result.ok = client.createUser(data, &created, &error);
+            result.user = created;
+        } else if (operation == QLatin1String("update")) {
+            result.ok = client.updateUser(data.id, data, &error);
+        } else if (operation == QLatin1String("delete")) {
+            result.ok = client.deleteUser(data.id, &error);
+        }
+        result.error = error;
+        return result;
+    }));
+}
+
+void DashboardController::handleParticipantMutation()
+{
+    const UserMutationResult result = participantWatcher_.result();
+    const QString operation = participantMutationOperation_;
+    qint64 userId = participantMutationId_;
+
+    participantMutationBusy_ = false;
+    participantMutationOperation_.clear();
+    participantMutationId_ = 0;
+    emit participantMutationBusyChanged();
+
+    if (!result.ok) {
+        emit toast(QStringLiteral("Не удалось сохранить изменения: %1").arg(result.error), true);
+        emit participantMutationFinished(false, result.error, userId, operation);
+        return;
+    }
+
+    if (operation == QLatin1String("delete")) {
+        if (!db_.deleteUser(userId)) {
+            const QString error = QStringLiteral("Не удалось удалить участника из локальной базы: %1")
+                                      .arg(db_.lastError());
+            emit toast(error, true);
+            emit participantMutationFinished(false, error, userId, operation);
+            return;
+        }
+    } else {
+        UserRow user;
+        if (operation == QLatin1String("create")) {
+            user = result.user;
+            if (user.id <= 0) {
+                const QString error = QStringLiteral("CRM не вернула данные созданного участника.");
+                emit toast(error, true);
+                emit participantMutationFinished(false, error, userId, operation);
+                return;
+            }
+            userId = user.id;
+        } else {
+            user = db_.userById(userId);
+            if (user.id <= 0) {
+                const QString error = QStringLiteral("Участник не найден в локальной базе.");
+                emit toast(error, true);
+                emit participantMutationFinished(false, error, userId, operation);
+                return;
+            }
+            user.tags = db_.tagsForUsers({userId}).value(userId);
+            user.name = participantMutationData_.name;
+            user.phone = participantMutationData_.phone;
+            user.email = participantMutationData_.email;
+            user.city = participantMutationData_.city;
+            user.birthday = participantMutationData_.birthday;
+            user.sex = participantMutationData_.sex;
+            if (participantMutationData_.clientStateId > 0)
+                user.clientStateId = participantMutationData_.clientStateId;
+            if (participantMutationData_.advSourceId > 0)
+                user.advSourceId = participantMutationData_.advSourceId;
+            user.updatedAt = QDateTime::currentDateTimeUtc();
+        }
+
+        bool isProject = false;
+        for (const UserTag &tag : user.tags) {
+            if (customIds_.contains(tag.id) || matchesProjectTag(tag.name)) {
+                isProject = true;
+                break;
+            }
+        }
+        QSet<qint64> projectIds;
+        if (isProject)
+            projectIds.insert(user.id);
+
+        if (!db_.upsertUsers({user}, projectIds)) {
+            const QString error = QStringLiteral("Не удалось обновить локальную базу: %1")
+                                      .arg(db_.lastError());
+            emit toast(error, true);
+            emit participantMutationFinished(false, error, userId, operation);
+            return;
+        }
+    }
+
+    refreshAfterDatabaseChange();
+    ++dataRevision_;
+    emit dataRevisionChanged();
+
+    if (operation == QLatin1String("create"))
+        emit toast(QStringLiteral("Участник добавлен."), false);
+    else if (operation == QLatin1String("update"))
+        emit toast(QStringLiteral("Данные участника сохранены."), false);
+    else
+        emit toast(QStringLiteral("Участник удалён."), false);
+
+    emit participantMutationFinished(true, QString(), userId, operation);
 }
 
 bool DashboardController::addParticipantNote(qint64 userId, const QString &body)

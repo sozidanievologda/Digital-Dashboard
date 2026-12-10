@@ -31,6 +31,12 @@ public:
     bool fetchReference(const QString &path,
                         QVector<ReferenceRow> *rows,
                         QString *error = nullptr);
+    bool createUser(const UserWriteData &data, UserRow *created,
+                    QString *error = nullptr);
+    bool updateUser(qint64 id, const UserWriteData &data, QString *error = nullptr);
+    bool deleteUser(qint64 id, QString *error = nullptr);
+    bool clearUserAttribute(qint64 id, const QString &alias, bool select,
+                            QString *error = nullptr);
 
 private:
     struct Response
@@ -61,6 +67,8 @@ private:
                     int *loaded);
 
     static QUrl withParams(const QString &base, const QList<QPair<QString, QString>> &params);
+    static QUrl userUrl(const QString &base, qint64 id);
+    static QJsonObject userPayload(const UserWriteData &data);
     static QJsonArray extractItems(const QJsonDocument &document,
                                    const QStringList &keys,
                                    qint64 *total = nullptr);

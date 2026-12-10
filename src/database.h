@@ -45,6 +45,7 @@ public:
     QVector<UserRow> selectedUsers(const QVector<qint64> &tagIds) const;
     QVector<UserRow> allUsers() const;
     UserRow userById(qint64 id) const;
+    bool deleteUser(qint64 id);
     QHash<qint64, QVector<UserTag>> tagsForUsers(const QVector<qint64> &userIds) const;
     QHash<qint64, QString> referenceMap(const QString &table) const;
 

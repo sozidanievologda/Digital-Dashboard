@@ -829,6 +829,41 @@ UserRow Database::userById(qint64 id) const
     return row;
 }
 
+bool Database::deleteUser(qint64 id)
+{
+    if (!isOpen() || id <= 0)
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    for (const QString &sql : {
+             QStringLiteral("DELETE FROM participant_notes WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM local_user_tags WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM participant_work WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM user_tags WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM users WHERE id = ?"),
+         }) {
+        QSqlQuery query(db_);
+        query.prepare(sql);
+        query.addBindValue(id);
+        if (!query.exec()) {
+            setError(query.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
 QHash<qint64, QVector<UserTag>> Database::tagsForUsers(const QVector<qint64> &userIds) const
 {
     QHash<qint64, QVector<UserTag>> result;

@@ -44,6 +44,8 @@ class DashboardController : public QObject
     Q_PROPERTY(int syncProgress READ syncProgress NOTIFY syncStateChanged)
     Q_PROPERTY(QString syncMessage READ syncMessage NOTIFY syncStateChanged)
     Q_PROPERTY(bool checkingConnection READ checkingConnection NOTIFY connectionStateChanged)
+    Q_PROPERTY(bool participantMutationBusy READ participantMutationBusy
+               NOTIFY participantMutationBusyChanged)
 
     Q_PROPERTY(QString theme READ theme NOTIFY themeChanged)
     Q_PROPERTY(bool apiKeyConfigured READ apiKeyConfigured NOTIFY settingsChanged)
@@ -81,6 +83,7 @@ public:
     int syncProgress() const { return syncProgress_; }
     QString syncMessage() const { return syncMessage_; }
     bool checkingConnection() const { return checkingConnection_; }
+    bool participantMutationBusy() const { return participantMutationBusy_; }
 
     QString theme() const { return settings_.theme(); }
     bool apiKeyConfigured() const { return !settings_.apiKey().trimmed().isEmpty(); }
@@ -112,6 +115,10 @@ public:
     Q_INVOKABLE QString highlight(const QString &text, const QColor &color) const;
     Q_INVOKABLE void exportCsv(const QUrl &fileUrl);
     Q_INVOKABLE QVariantMap participantDetail(qint64 userId) const;
+    Q_INVOKABLE QVariantList referenceOptions(const QString &kind) const;
+    Q_INVOKABLE void createParticipant(const QVariantMap &values);
+    Q_INVOKABLE void updateParticipant(qint64 userId, const QVariantMap &values);
+    Q_INVOKABLE void deleteParticipant(qint64 userId);
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
@@ -137,6 +144,9 @@ signals:
     void toast(const QString &message, bool error);
     void connectionChecked(bool ok, const QString &message);
     void syncFinished(bool ok, const QString &message);
+    void participantMutationBusyChanged();
+    void participantMutationFinished(bool ok, const QString &message, qint64 userId,
+                                     const QString &operation);
 
 private:
     bool matchesProjectTag(const QString &name) const;
@@ -148,6 +158,8 @@ private:
     void updateParticipantModel();
     bool matchesParticipantFilters(const ParticipantRow &row) const;
     bool writeParticipantsCsv(const QVector<ParticipantRow> &rows, const QUrl &fileUrl);
+    void startParticipantMutation(const QString &operation, const UserWriteData &data);
+    void handleParticipantMutation();
     void configureTimers();
     void refreshAfterDatabaseChange();
     void clearDataState();
@@ -205,4 +217,9 @@ private:
     QTimer refreshTimer_;
     QTimer statusTimer_;
     QFutureWatcher<QString> connectionWatcher_;
+    QFutureWatcher<UserMutationResult> participantWatcher_;
+    bool participantMutationBusy_ = false;
+    QString participantMutationOperation_;
+    qint64 participantMutationId_ = 0;
+    UserWriteData participantMutationData_;
 };

@@ -55,6 +55,54 @@ QUrl CrmClient::withParams(const QString &base, const QList<QPair<QString, QStri
     return url;
 }
 
+QUrl CrmClient::userUrl(const QString &base, qint64 id)
+{
+    QUrl url(base);
+    QString path = url.path();
+    while (path.endsWith(QLatin1Char('/')))
+        path.chop(1);
+    url.setPath(path + QLatin1Char('/') + QString::number(id));
+    return url;
+}
+
+QJsonObject CrmClient::userPayload(const UserWriteData &data)
+{
+    QJsonObject payload;
+    payload.insert(QStringLiteral("name"), data.name.trimmed());
+    payload.insert(QStringLiteral("phone"), data.phone.trimmed());
+    payload.insert(QStringLiteral("email"), data.email.trimmed());
+    if (data.clientStateId > 0)
+        payload.insert(QStringLiteral("clientStateId"), data.clientStateId);
+    if (data.advSourceId > 0)
+        payload.insert(QStringLiteral("advSourceId"), data.advSourceId);
+
+    QJsonArray attributes;
+    if (!data.city.trimmed().isEmpty()) {
+        QJsonObject city;
+        city.insert(QStringLiteral("attributeAlias"), QStringLiteral("city"));
+        city.insert(QStringLiteral("value"), data.city.trimmed());
+        attributes.append(city);
+    }
+
+    const QDate birthday = parseIsoDate(data.birthday);
+    if (birthday.isValid()) {
+        QJsonObject value;
+        value.insert(QStringLiteral("attributeAlias"), QStringLiteral("birthday"));
+        value.insert(QStringLiteral("value"), birthday.toString(Qt::ISODate));
+        attributes.append(value);
+    }
+
+    if (data.sex == QLatin1String("1") || data.sex == QLatin1String("2")) {
+        QJsonObject value;
+        value.insert(QStringLiteral("attributeAlias"), QStringLiteral("sex"));
+        value.insert(QStringLiteral("valueId"), data.sex.toInt());
+        attributes.append(value);
+    }
+
+    payload.insert(QStringLiteral("attributes"), attributes);
+    return payload;
+}
+
 QJsonArray CrmClient::extractItems(const QJsonDocument &document,
                                    const QStringList &keys,
                                    qint64 *total)
@@ -165,6 +213,8 @@ CrmClient::Response CrmClient::sendOnce(const QByteArray &verb,
         reply.reset(manager_.get(request));
     else if (verb == "POST")
         reply.reset(manager_.post(request, payload));
+    else if (verb == "PATCH")
+        reply.reset(manager_.sendCustomRequest(request, QByteArrayLiteral("PATCH"), payload));
     else if (verb == "DELETE")
         reply.reset(manager_.deleteResource(request));
     else {
@@ -532,6 +582,101 @@ bool CrmClient::fetchReference(const QString &path,
         row.name = object.value(QStringLiteral("name")).toString();
         if (row.id > 0)
             rows->append(row);
+    }
+    return true;
+}
+
+bool CrmClient::createUser(const UserWriteData &data, UserRow *created, QString *error)
+{
+    if (!created)
+        return false;
+
+    const QJsonDocument body(userPayload(data));
+    const Response response = perform(QByteArrayLiteral("POST"),
+                                      QUrl(config_.usersUrl), &body, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+
+    const UserRow user = parseUser(response.json.object());
+    if (user.id <= 0) {
+        if (error)
+            *error = QStringLiteral("CRM не вернула данные созданного участника.");
+        return false;
+    }
+
+    *created = user;
+    return true;
+}
+
+bool CrmClient::updateUser(qint64 id, const UserWriteData &data, QString *error)
+{
+    if (id <= 0)
+        return false;
+
+    const QJsonDocument body(userPayload(data));
+    const Response response = perform(QByteArrayLiteral("PATCH"),
+                                      userUrl(config_.usersUrl, id), &body, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+
+    if (data.city.trimmed().isEmpty()
+        && !clearUserAttribute(id, QStringLiteral("city"), false, error)) {
+        return false;
+    }
+    if (!parseIsoDate(data.birthday).isValid()
+        && !clearUserAttribute(id, QStringLiteral("birthday"), false, error)) {
+        return false;
+    }
+    if (data.sex != QLatin1String("1") && data.sex != QLatin1String("2")
+        && !data.sex.isEmpty()
+        && !clearUserAttribute(id, QStringLiteral("sex"), true, error)) {
+        return false;
+    }
+    return true;
+}
+
+bool CrmClient::clearUserAttribute(qint64 id, const QString &alias, bool select,
+                                   QString *error)
+{
+    if (id <= 0 || alias.isEmpty())
+        return false;
+
+    QUrl url = userUrl(config_.usersUrl, id);
+    url.setPath(url.path() + QStringLiteral("/attribute/") + alias);
+
+    QJsonObject payload;
+    if (select)
+        payload.insert(QStringLiteral("valueId"), QJsonValue::Null);
+    else
+        payload.insert(QStringLiteral("value"), QJsonValue::Null);
+
+    const QJsonDocument body(payload);
+    const Response response = perform(QByteArrayLiteral("POST"), url, &body, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+    return true;
+}
+
+bool CrmClient::deleteUser(qint64 id, QString *error)
+{
+    if (id <= 0)
+        return false;
+
+    const Response response = perform(QByteArrayLiteral("DELETE"),
+                                      userUrl(config_.usersUrl, id), nullptr, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
     }
     return true;
 }

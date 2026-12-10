@@ -184,6 +184,16 @@ ApplicationWindow {
                 run: function() { window.focusSearch(); }
             },
             {
+                category: "Действие",
+                label: "Добавить участника",
+                hint: "Ctrl+N",
+                keywords: "создать новый ученик",
+                run: function() {
+                    window.currentView = 1;
+                    Qt.callLater(function() { participantsPage.openCreateParticipant(); });
+                }
+            },
+            {
                 category: "Синхронизация",
                 label: "Обновить данные из CRM",
                 hint: "F5",

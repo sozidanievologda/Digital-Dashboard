@@ -59,6 +59,26 @@ struct ManagerRow
     QDateTime createdAt;
 };
 
+struct UserWriteData
+{
+    qint64 id = 0;
+    QString name;
+    QString email;
+    QString phone;
+    QString city;
+    QString birthday;
+    QString sex;
+    int clientStateId = -1;
+    int advSourceId = -1;
+};
+
+struct UserMutationResult
+{
+    bool ok = false;
+    QString error;
+    UserRow user;
+};
+
 struct TagRow
 {
     qint64 id = 0;
