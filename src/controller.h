@@ -177,7 +177,6 @@ private:
     void reloadParticipants();
     void updateParticipantModel();
     bool matchesParticipantFilters(const ParticipantRow &row) const;
-    bool writeParticipantsCsv(const QVector<ParticipantRow> &rows, const QUrl &fileUrl);
     void startParticipantMutation(const QString &operation, const UserWriteData &data,
                                   const QVector<qint64> &tagIds = {});
     void handleParticipantMutation();

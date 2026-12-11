@@ -1,14 +1,13 @@
 #include "controller.h"
 
 #include "crmclient.h"
+#include "csvexporter.h"
 #include "historyservice.h"
 #include "searchutils.h"
 
 #include <QCollator>
 #include <QDebug>
 #include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QLocale>
 #include <QSet>
 #include <QtConcurrent/QtConcurrentRun>
@@ -97,21 +96,6 @@ UserWriteData writeDataFromMap(const QVariantMap &values)
         data.fields.insert(QStringLiteral("advSourceId"));
     }
     return data;
-}
-
-QString csvCell(QString value)
-{
-    if (value.startsWith(QLatin1Char('=')) || value.startsWith(QLatin1Char('+'))
-        || value.startsWith(QLatin1Char('-')) || value.startsWith(QLatin1Char('@'))) {
-        value.prepend(QLatin1Char('\''));
-    }
-
-    if (value.contains(QLatin1Char(';')) || value.contains(QLatin1Char('"'))
-        || value.contains(QLatin1Char('\n')) || value.contains(QLatin1Char('\r'))) {
-        value.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-        value = QLatin1Char('"') + value + QLatin1Char('"');
-    }
-    return value;
 }
 
 }
@@ -1164,7 +1148,13 @@ void DashboardController::exportCsvSelection(const QVariantList &ids, const QUrl
         emit toast(QStringLiteral("Не выбраны участники для экспорта."), true);
         return;
     }
-    writeParticipantsCsv(rows, fileUrl);
+
+    QString error;
+    if (!CsvExporter::writeParticipants(rows, fileUrl, &error)) {
+        emit toast(error, true);
+        return;
+    }
+    emit toast(QStringLiteral("Экспортировано участников: %1").arg(rows.size()), false);
 }
 
 QVariantList DashboardController::quickSearch(const QString &query, int limit) const
@@ -2114,125 +2104,21 @@ void DashboardController::updateNoteCount(qint64 userId)
 
 void DashboardController::exportCsv(const QUrl &fileUrl)
 {
-    if (participantRows_.isEmpty()) {
-        emit toast(QStringLiteral("Нет данных для экспорта."), true);
+    QString error;
+    if (!CsvExporter::writeParticipants(participantRows_, fileUrl, &error)) {
+        emit toast(error, true);
         return;
     }
-    writeParticipantsCsv(participantRows_, fileUrl);
-}
-
-bool DashboardController::writeParticipantsCsv(const QVector<ParticipantRow> &rows,
-                                                const QUrl &fileUrl)
-{
-    if (rows.isEmpty()) {
-        emit toast(QStringLiteral("Нет данных для экспорта."), true);
-        return false;
-    }
-    if (!fileUrl.isLocalFile()) {
-        emit toast(QStringLiteral("Не удалось определить путь для сохранения файла."), true);
-        return false;
-    }
-
-    QFile file(fileUrl.toLocalFile());
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        emit toast(QStringLiteral("Не удалось открыть файл: %1").arg(file.errorString()), true);
-        return false;
-    }
-
-    QStringList lines;
-    lines.append(QStringLiteral(
-        "ID;ФИО;В работе;В проекте;Город;Возраст;Возрастная группа;Пол;Статус клиента;"
-        "Источник;Способ заведения;Активности;Теги"));
-
-    for (const ParticipantRow &row : rows) {
-        QStringList cells;
-        cells << QString::number(row.id);
-        cells << csvCell(row.name);
-        cells << (row.inWork ? QStringLiteral("Да") : QStringLiteral("Нет"));
-        cells << (row.isProject ? QStringLiteral("Да") : QStringLiteral("Нет"));
-        cells << csvCell(row.city);
-        cells << (row.age >= 0 ? QString::number(row.age) : QString());
-        cells << csvCell(row.ageGroup);
-        cells << csvCell(row.sex);
-        cells << csvCell(row.status);
-        cells << csvCell(row.advSource);
-        cells << csvCell(row.createSource);
-        cells << QString::number(row.projectActivities);
-        cells << csvCell(row.tags.join(QStringLiteral(", ")));
-        lines.append(cells.join(QLatin1Char(';')));
-    }
-
-    const QByteArray payload = QByteArrayLiteral("\xEF\xBB\xBF")
-        + (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8();
-    if (file.write(payload) < 0) {
-        emit toast(QStringLiteral("Не удалось записать файл: %1").arg(file.errorString()), true);
-        return false;
-    }
-    file.close();
-#ifdef Q_OS_UNIX
-    QFile::setPermissions(file.fileName(),
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
-
-    emit toast(QStringLiteral("Экспортировано участников: %1").arg(rows.size()), false);
-    return true;
+    emit toast(QStringLiteral("Экспортировано участников: %1").arg(participantRows_.size()), false);
 }
 
 void DashboardController::exportHistoryCsv(const QUrl &fileUrl, const QVariantMap &history)
 {
-    if (!fileUrl.isLocalFile()) {
-        emit toast(QStringLiteral("Не удалось определить путь для сохранения файла."), true);
+    QString error;
+    if (!CsvExporter::writeHistory(history, fileUrl, &error)) {
+        emit toast(error, true);
         return;
     }
-
-    const QVariantList points = history.value(QStringLiteral("pensioners")).toList();
-    if (points.isEmpty()) {
-        emit toast(QStringLiteral("Нет данных для экспорта."), true);
-        return;
-    }
-
-    const QVariantList volunteers = history.value(QStringLiteral("volunteers")).toList();
-    const bool monthly = history.value(QStringLiteral("group")).toString() == QLatin1String("month");
-
-    QStringList lines;
-    lines.append(monthly ? QStringLiteral("month;new_participants;volunteers")
-                         : QStringLiteral("date;pensioners;volunteers"));
-
-    auto countText = [](const QVariant &value) {
-        return value.isValid() && !value.isNull() ? QString::number(value.toLongLong())
-                                                   : QString();
-    };
-
-    for (int index = 0; index < points.size(); ++index) {
-        const QVariantMap point = points.at(index).toMap();
-        QString volunteerCount;
-        if (index < volunteers.size())
-            volunteerCount = countText(volunteers.at(index).toMap().value(QStringLiteral("count")));
-
-        lines.append(QStringList{point.value(QStringLiteral("date")).toString(),
-                                 countText(point.value(QStringLiteral("count"))),
-                                 volunteerCount}
-                         .join(QLatin1Char(';')));
-    }
-
-    QFile file(fileUrl.toLocalFile());
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        emit toast(QStringLiteral("Не удалось открыть файл: %1").arg(file.errorString()), true);
-        return;
-    }
-
-    const QByteArray payload = QByteArrayLiteral("\xEF\xBB\xBF")
-        + (lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8();
-    if (file.write(payload) < 0) {
-        emit toast(QStringLiteral("Не удалось записать файл: %1").arg(file.errorString()), true);
-        return;
-    }
-    file.close();
-#ifdef Q_OS_UNIX
-    QFile::setPermissions(file.fileName(),
-                          QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-#endif
-
     emit toast(QStringLiteral("История экспортирована."), false);
 }
 

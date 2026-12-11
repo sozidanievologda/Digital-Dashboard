@@ -40,6 +40,8 @@ set(DIGITAL_DASHBOARD_CORE_SOURCES
     src/searchutils.cpp
     src/historyservice.h
     src/historyservice.cpp
+    src/csvexporter.h
+    src/csvexporter.cpp
     src/controller.h
     src/controller.cpp
 )
