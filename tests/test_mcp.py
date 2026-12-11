@@ -17,6 +17,8 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -148,6 +150,7 @@ class McpIntegrationTest(unittest.TestCase):
     session: McpSession
     participant_id: int = 0
     mock_users: int = 40
+    db_path: Path = Path()
     created_name = "Тестов Тест Тестович"
 
     @classmethod
@@ -160,8 +163,8 @@ class McpIntegrationTest(unittest.TestCase):
         cls.mock_thread = threading.Thread(target=cls.mock_server.serve_forever, daemon=True)
         cls.mock_thread.start()
         base_url = f"http://127.0.0.1:{cls.mock_server.server_address[1]}"
-        cls.session = McpSession(cls.binary, base_url,
-                                 Path(cls.tmpdir) / "shared.db",
+        cls.db_path = Path(cls.tmpdir) / "shared.db"
+        cls.session = McpSession(cls.binary, base_url, cls.db_path,
                                  Path(cls.tmpdir) / "config-shared")
         response = cls.session.rpc("initialize", {
             "protocolVersion": "2025-06-18",
@@ -638,6 +641,34 @@ class McpIntegrationTest(unittest.TestCase):
         self.assertFalse(failed, payload)
         self.assertTrue(payload["ok"])
         self.assertFalse(self.mock_server.fail_next_users_get)
+
+    def test_22_full_sync_removes_local_data_for_deleted_users(self) -> None:
+        name = "Удалённый Локальный Тестович"
+        failed, payload = self.session.tool("create_participant", {"name": name}, timeout=30)
+        self.assertFalse(failed, payload)
+        user_id = payload["id"]
+
+        failed, _ = self.session.tool(
+            "add_local_note", {"id": user_id, "body": "cleanup me"})
+        self.assertFalse(failed)
+        failed, _ = self.session.tool(
+            "set_participant_in_work", {"id": user_id, "in_work": True})
+        self.assertFalse(failed)
+
+        self.mock_server.users = [user for user in self.mock_server.users
+                                  if user["id"] != user_id]
+        failed, payload = self.session.tool("sync_crm", {"force_full": True}, timeout=120)
+        self.assertFalse(failed, payload)
+
+        failed, _ = self.session.tool("get_participant", {"id": user_id})
+        self.assertTrue(failed)
+
+        with sqlite3.connect(self.db_path) as db:
+            for table in ("participant_notes", "participant_work", "local_user_tags"):
+                count = db.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (user_id,)).fetchone()[0]
+                self.assertEqual(count, 0,
+                                 f"{table} still contains data for deleted user {user_id}")
 
     # --- side effects ---------------------------------------------------
 

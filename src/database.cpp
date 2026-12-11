@@ -582,6 +582,27 @@ bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &p
         }
     }
 
+    if (ok) {
+        QSqlQuery cleanup(db_);
+        for (const QString &sql : {
+                 QStringLiteral(
+                     "DELETE FROM participant_notes WHERE NOT EXISTS "
+                     "(SELECT 1 FROM users u WHERE u.id = participant_notes.user_id)"),
+                 QStringLiteral(
+                     "DELETE FROM local_user_tags WHERE NOT EXISTS "
+                     "(SELECT 1 FROM users u WHERE u.id = local_user_tags.user_id)"),
+                 QStringLiteral(
+                     "DELETE FROM participant_work WHERE NOT EXISTS "
+                     "(SELECT 1 FROM users u WHERE u.id = participant_work.user_id)"),
+             }) {
+            if (!cleanup.exec(sql)) {
+                setError(cleanup.lastError().text());
+                rollback();
+                break;
+            }
+        }
+    }
+
     if (!ok)
         return false;
 
