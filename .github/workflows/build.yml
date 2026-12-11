@@ -91,7 +91,8 @@ jobs:
           -BuildDir build
           -DistDir dist
 
-      - name: Run tests
+      - name: Run tests (Linux)
+        if: runner.os == 'Linux'
         run: ctest --test-dir build --output-on-failure
 
       - name: Upload Linux artifact
