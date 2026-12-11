@@ -4,6 +4,8 @@
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 inline QDateTime parseIsoDateTime(const QString &value)
@@ -51,12 +53,27 @@ struct UserRow
     int advSourceId = -1;
     int createSourceId = -1;
     QVector<UserTag> tags;
+    QVariantList attributes;
+    QVector<qint64> filialIds;
+    QVariantMap links;
 };
 
 struct ManagerRow
 {
     qint64 id = 0;
     QDateTime createdAt;
+    QString name;
+};
+
+struct UserCommentRow
+{
+    qint64 id = 0;
+    qint64 userId = 0;
+    qint64 managerId = 0;
+    QString comment;
+    bool showToUser = true;
+    QDateTime createdAt;
+    QDateTime updatedAt;
 };
 
 struct UserWriteData
@@ -77,6 +94,20 @@ struct UserMutationResult
     bool ok = false;
     QString error;
     UserRow user;
+};
+
+struct UserCommentsResult
+{
+    bool ok = false;
+    QString error;
+    QVector<UserCommentRow> comments;
+};
+
+struct UserCommentMutationResult
+{
+    bool ok = false;
+    QString error;
+    UserCommentRow comment;
 };
 
 struct TagRow

@@ -320,6 +320,42 @@ DashboardController::DashboardController(QObject *parent)
 
     connect(&participantWatcher_, &QFutureWatcher<UserMutationResult>::finished,
             this, [this]() { handleParticipantMutation(); });
+
+    connect(&commentsWatcher_, &QFutureWatcher<UserCommentsResult>::finished, this, [this]() {
+        const UserCommentsResult result = commentsWatcher_.result();
+        const qint64 userId = commentsUserId_;
+        QVariantList comments;
+        if (result.ok) {
+            const QHash<qint64, QString> managers = db_.referenceMap(QStringLiteral("managers"));
+            for (const UserCommentRow &comment : result.comments) {
+                QVariantMap item;
+                item.insert(QStringLiteral("id"), comment.id);
+                item.insert(QStringLiteral("body"), comment.comment);
+                item.insert(QStringLiteral("showToUser"), comment.showToUser);
+                item.insert(QStringLiteral("managerId"), comment.managerId);
+                QString author = QStringLiteral("CRM");
+                if (comment.managerId > 0) {
+                    author = managers.value(comment.managerId);
+                    if (author.isEmpty())
+                        author = QStringLiteral("Сотрудник #%1").arg(comment.managerId);
+                }
+                item.insert(QStringLiteral("author"), author);
+                item.insert(QStringLiteral("createdLabel"),
+                            comment.createdAt.isValid()
+                                ? comment.createdAt.toLocalTime().toString(
+                                      QStringLiteral("dd.MM.yyyy, HH:mm"))
+                                : QStringLiteral("—"));
+                item.insert(QStringLiteral("edited"),
+                            comment.updatedAt.isValid() && comment.createdAt.isValid()
+                                && comment.createdAt.secsTo(comment.updatedAt) > 1);
+                comments.append(item);
+            }
+        }
+        emit participantCommentsLoaded(userId, comments, result.error);
+    });
+
+    connect(&commentMutationWatcher_, &QFutureWatcher<UserCommentMutationResult>::finished,
+            this, [this]() { handleCommentMutation(); });
 }
 
 DashboardController::~DashboardController()
@@ -345,10 +381,13 @@ void DashboardController::initialize()
     configureTimers();
     emit settingsChanged();
 
-    if (apiKeyConfigured() && dataStatus_ != QLatin1String("live")) {
-        QTimer::singleShot(800, this, [this]() {
+    const bool detailsMigration = apiKeyConfigured() && db_.countUsers() > 0
+        && db_.meta(QStringLiteral("user_details_version")) != QLatin1String("1");
+    if (apiKeyConfigured()
+        && (detailsMigration || dataStatus_ != QLatin1String("live"))) {
+        QTimer::singleShot(800, this, [this, detailsMigration]() {
             if (!syncing_)
-                syncNow(false);
+                syncNow(detailsMigration);
         });
     }
 }
@@ -1527,6 +1566,106 @@ QVariantMap DashboardController::participantDetail(qint64 userId) const
     detail.insert(QStringLiteral("inWork"), db_.inWorkUserIds().contains(userId));
     detail.insert(QStringLiteral("projectActivities"), projectActivities);
 
+    const QVariantMap storedDetails = db_.userDetails(userId);
+    QVariantList attributes;
+    const QVariantList storedAttributes = storedDetails.value(QStringLiteral("attributes")).toList();
+    for (const QVariant &value : storedAttributes) {
+        const QVariantMap attribute = value.toMap();
+        const QString alias = attribute.value(QStringLiteral("alias")).toString();
+        if (alias == QLatin1String("city") || alias == QLatin1String("birthday")
+            || alias == QLatin1String("sex")) {
+            continue;
+        }
+
+        QString display = attribute.value(QStringLiteral("value")).toString();
+        const QString attributeType = attribute.value(QStringLiteral("type")).toString();
+        if (attributeType == QLatin1String("boolean")) {
+            display = display == QLatin1String("1") || display == QLatin1String("true")
+                ? QStringLiteral("Да") : (display.isEmpty() ? QString() : QStringLiteral("Нет"));
+        }
+        const QVariantList selected = attribute.value(QStringLiteral("values")).toList();
+        if (!selected.isEmpty()) {
+            QStringList names;
+            for (const QVariant &selectedValue : selected) {
+                const QString name = selectedValue.toMap().value(QStringLiteral("name")).toString();
+                if (!name.isEmpty())
+                    names.append(name);
+            }
+            display = names.join(QStringLiteral(", "));
+        }
+        if (display.isEmpty())
+            display = QStringLiteral("—");
+
+        QString attributeName = attribute.value(QStringLiteral("name")).toString();
+        if (attributeName.isEmpty())
+            attributeName = alias;
+        QVariantMap item;
+        item.insert(QStringLiteral("id"), attribute.value(QStringLiteral("id")));
+        item.insert(QStringLiteral("alias"), alias);
+        item.insert(QStringLiteral("name"), attributeName);
+        item.insert(QStringLiteral("type"), attributeType);
+        item.insert(QStringLiteral("value"), display);
+        attributes.append(item);
+    }
+    detail.insert(QStringLiteral("attributes"), attributes);
+
+    const QHash<qint64, QString> filialNames = db_.referenceMap(QStringLiteral("filials"));
+    QVariantList filials;
+    const QVariantList storedFilials = storedDetails.value(QStringLiteral("filials")).toList();
+    for (const QVariant &value : storedFilials) {
+        const qint64 id = value.toLongLong();
+        if (id <= 0)
+            continue;
+        QVariantMap filial;
+        filial.insert(QStringLiteral("id"), id);
+        filial.insert(QStringLiteral("name"),
+                      filialNames.value(id, QStringLiteral("Филиал #%1").arg(id)));
+        filials.append(filial);
+    }
+    detail.insert(QStringLiteral("filials"), filials);
+
+    const QVariantMap storedLinks = storedDetails.value(QStringLiteral("links")).toMap();
+    QVariantList links;
+    auto addLink = [&links](const QString &label, const QString &value) {
+        if (value.trimmed().isEmpty())
+            return;
+        QVariantMap link;
+        link.insert(QStringLiteral("label"), label);
+        link.insert(QStringLiteral("value"), value);
+        links.append(link);
+    };
+    const int amoId = storedLinks.value(QStringLiteral("amoCRMContactId")).toInt();
+    if (amoId > 0)
+        addLink(QStringLiteral("amoCRM"), QStringLiteral("Контакт #%1").arg(amoId));
+    const int bitrixId = storedLinks.value(QStringLiteral("bitrixContactId")).toInt();
+    if (bitrixId > 0)
+        addLink(QStringLiteral("Битрикс24"), QStringLiteral("Контакт #%1").arg(bitrixId));
+    const int vkId = storedLinks.value(QStringLiteral("vkAdsBannerId")).toInt();
+    if (vkId > 0)
+        addLink(QStringLiteral("VK Реклама"), QStringLiteral("Объявление #%1").arg(vkId));
+    const QVariantList telegram = storedLinks.value(QStringLiteral("telegramAccounts")).toList();
+    for (const QVariant &value : telegram) {
+        const QVariantMap account = value.toMap();
+        const QString username = account.value(QStringLiteral("username")).toString();
+        const QString phone = account.value(QStringLiteral("phone")).toString();
+        addLink(QStringLiteral("Telegram"),
+                username.isEmpty() ? phone : QStringLiteral("@%1").arg(username));
+    }
+    const QVariantList wazzup = storedLinks.value(QStringLiteral("wazzupAssigns")).toList();
+    for (const QVariant &value : wazzup) {
+        const QVariantMap assign = value.toMap();
+        const QString channel = assign.value(QStringLiteral("channelId")).toString();
+        const QString chatType = assign.value(QStringLiteral("chatType")).toString();
+        QString text = channel;
+        if (!chatType.isEmpty())
+            text += QStringLiteral(" · %1").arg(chatType);
+        const qint64 chatId = assign.value(QStringLiteral("chatId")).toLongLong();
+        if (chatId > 0)
+            text += QStringLiteral(" · чат #%1").arg(chatId);
+        addLink(QStringLiteral("Wazzup"), text);
+    }
+    detail.insert(QStringLiteral("links"), links);
+
     const QVector<NoteRow> noteRows = db_.notesForUser(userId);
     QVariantList notes;
     notes.reserve(noteRows.size());
@@ -1595,6 +1734,134 @@ QVariantList DashboardController::crmTags() const
         result.append(item);
     }
     return result;
+}
+
+void DashboardController::loadParticipantComments(qint64 userId)
+{
+    if (userId <= 0)
+        return;
+    if (!apiKeyConfigured()) {
+        emit participantCommentsLoaded(
+            userId, {},
+            QStringLiteral("Для загрузки комментариев нужен API-ключ CRM."));
+        return;
+    }
+
+    commentsUserId_ = userId;
+    const SyncConfig config = settings_.syncConfig();
+    commentsWatcher_.setFuture(QtConcurrent::run([config, userId]() {
+        CrmClient client(config);
+        UserCommentsResult result;
+        QString error;
+        result.ok = client.fetchUserComments(userId, &result.comments, &error);
+        result.error = error;
+        return result;
+    }));
+}
+
+void DashboardController::addParticipantComment(qint64 userId, const QString &body,
+                                                bool showToUser)
+{
+    startCommentMutation(QStringLiteral("create"), 0, userId, body, showToUser);
+}
+
+void DashboardController::updateParticipantComment(qint64 commentId, qint64 userId,
+                                                   const QString &body, bool showToUser)
+{
+    startCommentMutation(QStringLiteral("update"), commentId, userId, body, showToUser);
+}
+
+void DashboardController::deleteParticipantComment(qint64 commentId, qint64 userId)
+{
+    startCommentMutation(QStringLiteral("delete"), commentId, userId, {}, true);
+}
+
+void DashboardController::startCommentMutation(const QString &operation, qint64 commentId,
+                                               qint64 userId, const QString &body,
+                                               bool showToUser)
+{
+    const QString text = body.trimmed();
+    if (userId <= 0 || (operation != QLatin1String("delete") && text.isEmpty())) {
+        const QString error = QStringLiteral("Текст комментария не может быть пустым.");
+        emit toast(error, true);
+        emit participantCommentMutationFinished(false, error, userId);
+        return;
+    }
+    if (text.length() > 1000) {
+        const QString error = QStringLiteral("Комментарий слишком длинный (максимум 1000 символов).");
+        emit toast(error, true);
+        emit participantCommentMutationFinished(false, error, userId);
+        return;
+    }
+    if (commentMutationBusy_) {
+        const QString error = QStringLiteral("Дождитесь завершения предыдущей операции.");
+        emit toast(error, true);
+        emit participantCommentMutationFinished(false, error, userId);
+        return;
+    }
+    if (!apiKeyConfigured()) {
+        const QString error = QStringLiteral("Сначала укажите API-ключ CRM в настройках.");
+        emit toast(error, true);
+        emit participantCommentMutationFinished(false, error, userId);
+        return;
+    }
+
+    commentMutationBusy_ = true;
+    commentMutationOperation_ = operation;
+    commentMutationCommentId_ = commentId;
+    commentMutationUserId_ = userId;
+    commentMutationBody_ = text;
+    commentMutationShowToUser_ = showToUser;
+    emit commentStateChanged();
+
+    const SyncConfig config = settings_.syncConfig();
+    commentMutationWatcher_.setFuture(QtConcurrent::run(
+        [config, operation, commentId, userId, text, showToUser]() {
+            CrmClient client(config);
+            UserCommentMutationResult result;
+            QString error;
+            UserCommentRow comment;
+            if (operation == QLatin1String("create")) {
+                result.ok = client.createUserComment(userId, text, showToUser, &comment, &error);
+            } else if (operation == QLatin1String("update")) {
+                result.ok = client.updateUserComment(commentId, text, showToUser, &comment, &error);
+            } else if (operation == QLatin1String("delete")) {
+                result.ok = client.deleteUserComment(commentId, &error);
+            }
+            result.comment = comment;
+            result.error = error;
+            return result;
+        }));
+}
+
+void DashboardController::handleCommentMutation()
+{
+    const UserCommentMutationResult result = commentMutationWatcher_.result();
+    const QString operation = commentMutationOperation_;
+    const qint64 userId = commentMutationUserId_;
+    commentMutationBusy_ = false;
+    commentMutationOperation_.clear();
+    commentMutationCommentId_ = 0;
+    commentMutationUserId_ = 0;
+    commentMutationBody_.clear();
+    commentMutationShowToUser_ = true;
+    emit commentStateChanged();
+
+    if (!result.ok) {
+        emit toast(QStringLiteral("Не удалось сохранить комментарий: %1").arg(result.error), true);
+        emit participantCommentMutationFinished(false, result.error, userId);
+        return;
+    }
+
+    if (operation == QLatin1String("create"))
+        emit toast(QStringLiteral("Комментарий добавлен в CRM."), false);
+    else if (operation == QLatin1String("update"))
+        emit toast(QStringLiteral("Комментарий обновлён в CRM."), false);
+    else
+        emit toast(QStringLiteral("Комментарий удалён из CRM."), false);
+
+    emit participantCommentMutationFinished(true, QString(), userId);
+    loadParticipantComments(userId);
 }
 
 void DashboardController::createParticipant(const QVariantMap &values)
@@ -1788,6 +2055,12 @@ void DashboardController::handleParticipantMutation()
                 return;
             }
             user.tags = db_.tagsForUsers({userId}).value(userId);
+            const QVariantMap details = db_.userDetails(userId);
+            user.attributes = details.value(QStringLiteral("attributes")).toList();
+            const QVariantList storedFilials = details.value(QStringLiteral("filials")).toList();
+            for (const QVariant &filial : storedFilials)
+                user.filialIds.append(filial.toLongLong());
+            user.links = details.value(QStringLiteral("links")).toMap();
             user.name = participantMutationData_.name;
             user.phone = participantMutationData_.phone;
             user.email = participantMutationData_.email;

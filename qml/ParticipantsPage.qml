@@ -19,6 +19,12 @@ Item {
     property bool undoVisible: false
     property var selectedIds: ({})
     property var crmTagSelection: ({})
+    property var crmComments: []
+    property bool crmCommentsLoading: false
+    property string crmCommentsError: ""
+    property int editingCrmCommentId: -1
+    property int pendingDeleteCrmCommentId: 0
+    property bool crmCommentShowToUser: true
     property var filterOptions: ({ cities: [], statuses: [], sources: [] })
     property var filterDraft: ({})
     property var savedViews: []
@@ -95,6 +101,28 @@ Item {
                 page.refreshDetail();
             }
         }
+
+        function onParticipantCommentsLoaded(userId, comments, error) {
+            if (userId !== page.detailUserId)
+                return;
+            page.crmComments = comments;
+            page.crmCommentsLoading = false;
+            page.crmCommentsError = error || "";
+        }
+
+        function onParticipantCommentMutationFinished(ok, message, userId) {
+            if (userId !== page.detailUserId)
+                return;
+            if (ok) {
+                page.editingCrmCommentId = -1;
+                page.crmCommentInput.text = "";
+                page.crmCommentShowToUser = true;
+                page.crmCommentsLoading = true;
+            } else {
+                page.crmCommentsLoading = false;
+                page.crmCommentsError = message || "Не удалось сохранить комментарий.";
+            }
+        }
     }
 
     function openParticipant(id) {
@@ -104,7 +132,14 @@ Item {
         noteInput.text = "";
         undoVisible = false;
         undoNote = null;
+        crmComments = [];
+        crmCommentsLoading = detail.id !== undefined;
+        crmCommentsError = "";
+        editingCrmCommentId = -1;
+        crmCommentShowToUser = true;
         detailOpen = detail.id !== undefined;
+        if (detailOpen)
+            controller.loadParticipantComments(id);
     }
 
     function closeParticipant() {
@@ -113,6 +148,11 @@ Item {
         noteInput.text = "";
         undoVisible = false;
         undoNote = null;
+        crmComments = [];
+        crmCommentsLoading = false;
+        crmCommentsError = "";
+        editingCrmCommentId = -1;
+        crmCommentShowToUser = true;
     }
 
     function applyExternalSearch(value) {
@@ -288,6 +328,53 @@ Item {
             undoTimeout.stop();
             refreshDetail();
         }
+    }
+
+    function addOrUpdateCrmComment() {
+        const body = crmCommentInput.text.trim();
+        if (body.length === 0)
+            return;
+
+        if (editingCrmCommentId >= 0)
+            controller.updateParticipantComment(editingCrmCommentId, detailUserId, body,
+                                                crmCommentShowToUser);
+        else
+            controller.addParticipantComment(detailUserId, body, crmCommentShowToUser);
+    }
+
+    function editCrmComment(comment) {
+        editingCrmCommentId = comment.id;
+        crmCommentInput.text = comment.body;
+        crmCommentShowToUser = comment.showToUser;
+        crmCommentInput.forceActiveFocus();
+    }
+
+    function cancelCrmCommentEdit() {
+        editingCrmCommentId = -1;
+        crmCommentInput.text = "";
+    }
+
+    function requestDeleteCrmComment(comment) {
+        pendingDeleteCrmCommentId = comment.id;
+        deleteCrmCommentDialog.ask(
+            "Удалить комментарий CRM?",
+            "Комментарий будет удалён из CRM и станет недоступен другим сотрудникам.",
+            "Удалить", true);
+    }
+
+    function confirmDeleteCrmComment() {
+        if (pendingDeleteCrmCommentId <= 0)
+            return;
+        controller.deleteParticipantComment(pendingDeleteCrmCommentId, detailUserId);
+        pendingDeleteCrmCommentId = 0;
+    }
+
+    function reloadCrmComments() {
+        if (detailUserId <= 0)
+            return;
+        crmCommentsLoading = true;
+        crmCommentsError = "";
+        controller.loadParticipantComments(detailUserId);
     }
 
     readonly property var allColumns: {
@@ -1660,7 +1747,133 @@ Item {
                             }
                         }
 
+                        ColumnLayout {
+                            visible: (page.detail.attributes || []).length > 0
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Text {
+                                text: "Дополнительные поля"
+                                color: Theme.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: page.detail.attributes || []
+
+                                RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 10
+
+                                    Text {
+                                        text: modelData.name
+                                        textFormat: Text.PlainText
+                                        color: Theme.muted
+                                        font.pixelSize: 11
+                                        Layout.preferredWidth: 145
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Text {
+                                        text: modelData.value
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        font.pixelSize: 12
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: (page.detail.filials || []).length > 0
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Text {
+                                text: "Филиалы"
+                                color: Theme.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: childrenRect.height
+                                spacing: 6
+
+                                Repeater {
+                                    model: page.detail.filials || []
+
+                                    Rectangle {
+                                        required property var modelData
+                                        width: filialLabel.implicitWidth + 16
+                                        height: 24
+                                        radius: 12
+                                        color: Theme.track
+                                        border.width: 1
+                                        border.color: Theme.borderSoft
+
+                                        Text {
+                                            id: filialLabel
+                                            anchors.centerIn: parent
+                                            text: modelData.name
+                                            textFormat: Text.PlainText
+                                            color: Theme.muted
+                                            font.pixelSize: 10
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            visible: (page.detail.links || []).length > 0
+                            Layout.fillWidth: true
+                            spacing: 5
+
+                            Text {
+                                text: "Связи"
+                                color: Theme.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+
+                            Repeater {
+                                model: page.detail.links || []
+
+                                RowLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 10
+
+                                    Text {
+                                        text: modelData.label
+                                        textFormat: Text.PlainText
+                                        color: Theme.muted
+                                        font.pixelSize: 11
+                                        Layout.preferredWidth: 90
+                                    }
+
+                                    Text {
+                                        text: modelData.value
+                                        textFormat: Text.PlainText
+                                        color: Theme.text
+                                        font.pixelSize: 12
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+
                         Rectangle {
+                            visible: (page.detail.attributes || []).length > 0
+                                     || (page.detail.filials || []).length > 0
+                                     || (page.detail.links || []).length > 0
                             Layout.fillWidth: true
                             Layout.preferredHeight: 1
                             color: Theme.borderSoft
@@ -1777,7 +1990,7 @@ Item {
                                 Layout.fillWidth: true
 
                                 Text {
-                                    text: "Заметки"
+                                    text: "Заметки (локально)"
                                     color: Theme.text
                                     font.pixelSize: 13
                                     font.weight: Font.DemiBold
@@ -1954,6 +2167,252 @@ Item {
 
                                 Text {
                                     text: noteInput.text.length + " / 5000"
+                                    color: Theme.muted
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            color: Theme.borderSoft
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                Text {
+                                    text: "Комментарии CRM"
+                                    color: Theme.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    Layout.fillWidth: true
+                                }
+
+                                Text {
+                                    text: page.crmComments.length
+                                    color: Theme.muted
+                                    font.pixelSize: 11
+                                }
+
+                                AppButton {
+                                    text: "Обновить"
+                                    kind: "ghost"
+                                    compact: true
+                                    enabled: !page.crmCommentsLoading
+                                    onClicked: page.reloadCrmComments()
+                                }
+                            }
+
+                            Text {
+                                text: "Видны сотрудникам в CRM «Мой Класс»."
+                                color: Theme.muted
+                                font.pixelSize: 10
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                visible: page.crmCommentsLoading
+                                text: "Загрузка комментариев…"
+                                color: Theme.muted
+                                font.pixelSize: 11
+                            }
+
+                            Text {
+                                visible: !page.crmCommentsLoading
+                                         && page.crmCommentsError.length > 0
+                                text: page.crmCommentsError
+                                textFormat: Text.PlainText
+                                color: Theme.dangerText
+                                font.pixelSize: 11
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+
+                            Text {
+                                visible: !page.crmCommentsLoading
+                                         && page.crmCommentsError.length === 0
+                                         && page.crmComments.length === 0
+                                text: "Комментариев CRM пока нет."
+                                color: Theme.muted
+                                font.pixelSize: 11
+                            }
+
+                            Repeater {
+                                model: page.crmComments
+
+                                Rectangle {
+                                    required property var modelData
+
+                                    Layout.fillWidth: true
+                                    implicitHeight: crmCommentLayout.implicitHeight + 20
+                                    radius: 10
+                                    color: Theme.cardAlt
+                                    border.width: 1
+                                    border.color: Theme.borderSoft
+
+                                    ColumnLayout {
+                                        id: crmCommentLayout
+                                        anchors.fill: parent
+                                        anchors.margins: 10
+                                        spacing: 5
+
+                                        Text {
+                                            text: modelData.body
+                                            textFormat: Text.PlainText
+                                            color: Theme.text
+                                            font.pixelSize: 12
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                        }
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+
+                                            Text {
+                                                text: modelData.author + " · "
+                                                      + modelData.createdLabel
+                                                      + (modelData.edited ? " · изменён" : "")
+                                                textFormat: Text.PlainText
+                                                color: Theme.muted
+                                                font.pixelSize: 10
+                                                Layout.fillWidth: true
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Text {
+                                                visible: modelData.showToUser === true
+                                                text: "виден ученику"
+                                                color: Theme.accent
+                                                font.pixelSize: 9
+                                            }
+
+                                            PillButton {
+                                                text: "Изменить"
+                                                enabled: !controller.commentMutationBusy
+                                                onClicked: page.editCrmComment(modelData)
+                                            }
+
+                                            PillButton {
+                                                text: "Удалить"
+                                                enabled: !controller.commentMutationBusy
+                                                onClicked: page.requestDeleteCrmComment(modelData)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: page.editingCrmCommentId >= 0
+                                      ? "Редактирование комментария CRM"
+                                      : "Новый комментарий CRM"
+                                color: Theme.muted
+                                font.pixelSize: 11
+                                Layout.topMargin: 4
+                            }
+
+                            TextArea {
+                                id: crmCommentInput
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 84
+                                placeholderText: page.editingCrmCommentId >= 0
+                                                 ? "Измените комментарий…"
+                                                 : "Напишите комментарий для сотрудников CRM…"
+                                color: Theme.text
+                                placeholderTextColor: Theme.muted
+                                selectionColor: Theme.accentStrong
+                                selectedTextColor: Theme.contrastText
+                                wrapMode: TextArea.Wrap
+                                font.pixelSize: 12
+                                leftPadding: 10
+                                rightPadding: 10
+                                topPadding: 8
+                                bottomPadding: 8
+                                enabled: !controller.commentMutationBusy
+
+                                background: Rectangle {
+                                    radius: 8
+                                    color: Theme.cardAlt
+                                    border.width: crmCommentInput.activeFocus ? 2 : 1
+                                    border.color: crmCommentInput.activeFocus
+                                                  ? Theme.accent : Theme.border
+                                }
+
+                                Keys.onPressed: function(event) {
+                                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                            && (event.modifiers & Qt.ControlModifier)) {
+                                        page.addOrUpdateCrmComment();
+                                        event.accepted = true;
+                                    }
+                                }
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+
+                                Rectangle {
+                                    width: 16
+                                    height: 16
+                                    radius: 4
+                                    color: page.crmCommentShowToUser
+                                           ? Theme.button : "transparent"
+                                    border.width: 1
+                                    border.color: page.crmCommentShowToUser
+                                                  ? Theme.button : Theme.border
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: page.crmCommentShowToUser
+                                        text: "✓"
+                                        color: Theme.buttonText
+                                        font.pixelSize: 11
+                                        font.weight: Font.Bold
+                                    }
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: page.crmCommentShowToUser = !page.crmCommentShowToUser
+                                    }
+                                }
+
+                                Text {
+                                    text: "Виден ученику"
+                                    color: Theme.muted
+                                    font.pixelSize: 11
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+
+                                AppButton {
+                                    text: page.editingCrmCommentId >= 0
+                                          ? "Сохранить" : "Добавить комментарий"
+                                    compact: true
+                                    enabled: !controller.commentMutationBusy
+                                             && crmCommentInput.text.trim().length > 0
+                                    onClicked: page.addOrUpdateCrmComment()
+                                }
+
+                                AppButton {
+                                    visible: page.editingCrmCommentId >= 0
+                                    text: "Отмена"
+                                    kind: "secondary"
+                                    compact: true
+                                    enabled: !controller.commentMutationBusy
+                                    onClicked: page.cancelCrmCommentEdit()
+                                }
+
+                                Text {
+                                    text: crmCommentInput.text.length + " / 1000"
                                     color: Theme.muted
                                     font.pixelSize: 10
                                 }
@@ -2808,7 +3267,7 @@ Item {
         enabled: page.detailOpen && !deleteNoteDialog.opened && !filtersPopup.opened
                  && !columnsPopup.opened && !viewsPopup.opened && !saveViewPopup.opened
                  && !tagPopup.opened && !participantEditor.opened
-                 && !deleteParticipantDialog.opened
+                 && !deleteParticipantDialog.opened && !deleteCrmCommentDialog.opened
         onActivated: page.closeParticipant()
     }
 
@@ -2839,6 +3298,15 @@ Item {
         confirmText: "Удалить"
         danger: true
         onConfirmed: page.confirmDeleteNote()
+    }
+
+    ConfirmDialog {
+        id: deleteCrmCommentDialog
+        title: "Удалить комментарий CRM?"
+        text: "Комментарий будет удалён из CRM."
+        confirmText: "Удалить"
+        danger: true
+        onConfirmed: page.confirmDeleteCrmComment()
     }
 
     FileDialog {

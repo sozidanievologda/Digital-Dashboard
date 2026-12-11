@@ -193,6 +193,7 @@ SyncResult SyncEngine::run(const SyncConfig &config, bool forceFull, const Progr
             {"/clientStatuses", "client_statuses"},
             {"/advSources", "adv_sources"},
             {"/createSources", "create_sources"},
+            {"/filials", "filials"},
         };
         for (const ReferenceTask &task : tasks) {
             QVector<ReferenceRow> rows;
@@ -204,6 +205,7 @@ SyncResult SyncEngine::run(const SyncConfig &config, bool forceFull, const Progr
             }
             db.replaceReference(QString::fromLatin1(task.table), rows);
         }
+        db.setMeta(QStringLiteral("user_details_version"), QStringLiteral("1"));
 
         result.loadedUsers = users.size();
         result.loadedManagers = managers.size();

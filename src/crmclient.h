@@ -39,6 +39,13 @@ public:
                      QString *error = nullptr);
     bool clearUserAttribute(qint64 id, const QString &alias, bool select,
                             QString *error = nullptr);
+    bool fetchUserComments(qint64 userId, QVector<UserCommentRow> *comments,
+                           QString *error = nullptr);
+    bool createUserComment(qint64 userId, const QString &body, bool showToUser,
+                           UserCommentRow *created, QString *error = nullptr);
+    bool updateUserComment(qint64 commentId, const QString &body, bool showToUser,
+                           UserCommentRow *updated, QString *error = nullptr);
+    bool deleteUserComment(qint64 commentId, QString *error = nullptr);
 
 private:
     struct Response
@@ -77,6 +84,7 @@ private:
     static QString responseError(const QJsonDocument &document, const QString &fallback);
     static UserRow parseUser(const QJsonObject &object);
     static ManagerRow parseManager(const QJsonObject &object);
+    static UserCommentRow parseComment(const QJsonObject &object);
 
     SyncConfig config_;
     QNetworkAccessManager manager_;

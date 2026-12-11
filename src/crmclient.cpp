@@ -487,7 +487,55 @@ UserRow CrmClient::parseUser(const QJsonObject &object)
             user.birthday = text;
         else if (key == QLatin1String("sex"))
             user.sex = text;
+
+        QVariantMap parsed;
+        parsed.insert(QStringLiteral("id"),
+                      attribute.value(QStringLiteral("attributeId")).toVariant().toLongLong());
+        parsed.insert(QStringLiteral("alias"), attribute.value(QStringLiteral("attributeAlias")).toString());
+        parsed.insert(QStringLiteral("name"), attribute.value(QStringLiteral("attributeName")).toString());
+        parsed.insert(QStringLiteral("type"), attribute.value(QStringLiteral("attributeType")).toString());
+        if (attribute.value(QStringLiteral("value")).isString()
+            || attribute.value(QStringLiteral("value")).isDouble()
+            || attribute.value(QStringLiteral("value")).isBool()) {
+            parsed.insert(QStringLiteral("value"), text);
+        }
+        if (attribute.value(QStringLiteral("valueId")).isDouble())
+            parsed.insert(QStringLiteral("valueId"), attribute.value(QStringLiteral("valueId")).toInt());
+
+        QVariantList selectedValues;
+        const QJsonArray values = attribute.value(QStringLiteral("values")).toArray();
+        for (const QJsonValue &selected : values) {
+            if (!selected.isObject())
+                continue;
+            const QJsonObject item = selected.toObject();
+            QVariantMap selectedMap;
+            selectedMap.insert(QStringLiteral("id"), item.value(QStringLiteral("id")).toVariant().toLongLong());
+            selectedMap.insert(QStringLiteral("name"), item.value(QStringLiteral("name")).toString());
+            selectedValues.append(selectedMap);
+        }
+        if (!selectedValues.isEmpty())
+            parsed.insert(QStringLiteral("values"), selectedValues);
+
+        QVariantList selectedIds;
+        const QJsonArray valueIds = attribute.value(QStringLiteral("valueIds")).toArray();
+        for (const QJsonValue &selectedId : valueIds)
+            selectedIds.append(selectedId.toVariant().toLongLong());
+        if (!selectedIds.isEmpty())
+            parsed.insert(QStringLiteral("valueIds"), selectedIds);
+
+        user.attributes.append(parsed);
     }
+
+    const QJsonArray filials = object.value(QStringLiteral("filials")).toArray();
+    for (const QJsonValue &value : filials) {
+        const qint64 id = value.toVariant().toLongLong();
+        if (id > 0)
+            user.filialIds.append(id);
+    }
+
+    const QJsonObject links = object.value(QStringLiteral("links")).toObject();
+    if (!links.isEmpty())
+        user.links = links.toVariantMap();
 
     return user;
 }
@@ -497,7 +545,21 @@ ManagerRow CrmClient::parseManager(const QJsonObject &object)
     ManagerRow manager;
     manager.id = object.value(QStringLiteral("id")).toVariant().toLongLong();
     manager.createdAt = parseIsoDateTime(object.value(QStringLiteral("createdAt")).toString());
+    manager.name = object.value(QStringLiteral("name")).toString();
     return manager;
+}
+
+UserCommentRow CrmClient::parseComment(const QJsonObject &object)
+{
+    UserCommentRow comment;
+    comment.id = object.value(QStringLiteral("id")).toVariant().toLongLong();
+    comment.userId = object.value(QStringLiteral("userId")).toVariant().toLongLong();
+    comment.managerId = object.value(QStringLiteral("managerId")).toVariant().toLongLong();
+    comment.comment = object.value(QStringLiteral("comment")).toString();
+    comment.showToUser = object.value(QStringLiteral("showToUser")).toBool(true);
+    comment.createdAt = parseIsoDateTime(object.value(QStringLiteral("createdAt")).toString());
+    comment.updatedAt = parseIsoDateTime(object.value(QStringLiteral("updatedAt")).toString());
+    return comment;
 }
 
 bool CrmClient::fetchUsers(const QDateTime &since,
@@ -673,6 +735,98 @@ bool CrmClient::deleteUser(qint64 id, QString *error)
 
     const Response response = perform(QByteArrayLiteral("DELETE"),
                                       userUrl(config_.usersUrl, id), nullptr, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+    return true;
+}
+
+bool CrmClient::fetchUserComments(qint64 userId, QVector<UserCommentRow> *comments,
+                                  QString *error)
+{
+    if (!comments || userId <= 0)
+        return false;
+
+    int loaded = 0;
+    return fetchPages(
+        config_.companyApi + QStringLiteral("/userComments"),
+        {QStringLiteral("userComments")},
+        {qMakePair(QStringLiteral("userId"), QString::number(userId))},
+        QStringLiteral("comments"),
+        [comments](const QJsonObject &object) {
+            comments->append(parseComment(object));
+        },
+        error, {}, &loaded);
+}
+
+bool CrmClient::createUserComment(qint64 userId, const QString &body, bool showToUser,
+                                  UserCommentRow *created, QString *error)
+{
+    if (!created || userId <= 0)
+        return false;
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("userId"), userId);
+    payload.insert(QStringLiteral("comment"), body.trimmed());
+    payload.insert(QStringLiteral("showToUser"), showToUser);
+    const QJsonDocument document(payload);
+
+    const Response response = perform(
+        QByteArrayLiteral("POST"),
+        QUrl(config_.companyApi + QStringLiteral("/userComments")), &document, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+
+    *created = parseComment(response.json.object());
+    if (created->id <= 0) {
+        if (error)
+            *error = QStringLiteral("CRM не вернула данные комментария.");
+        return false;
+    }
+    return true;
+}
+
+bool CrmClient::updateUserComment(qint64 commentId, const QString &body, bool showToUser,
+                                  UserCommentRow *updated, QString *error)
+{
+    if (!updated || commentId <= 0)
+        return false;
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("comment"), body.trimmed());
+    payload.insert(QStringLiteral("showToUser"), showToUser);
+    const QJsonDocument document(payload);
+
+    const Response response = perform(
+        QByteArrayLiteral("POST"),
+        QUrl(config_.companyApi + QStringLiteral("/userComments/")
+              + QString::number(commentId)),
+        &document, true);
+    if (!response.ok) {
+        if (error)
+            *error = response.error;
+        return false;
+    }
+
+    *updated = parseComment(response.json.object());
+    return true;
+}
+
+bool CrmClient::deleteUserComment(qint64 commentId, QString *error)
+{
+    if (commentId <= 0)
+        return false;
+
+    const Response response = perform(
+        QByteArrayLiteral("DELETE"),
+        QUrl(config_.companyApi + QStringLiteral("/userComments/")
+              + QString::number(commentId)),
+        nullptr, true);
     if (!response.ok) {
         if (error)
             *error = response.error;

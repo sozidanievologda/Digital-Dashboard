@@ -46,6 +46,8 @@ class DashboardController : public QObject
     Q_PROPERTY(bool checkingConnection READ checkingConnection NOTIFY connectionStateChanged)
     Q_PROPERTY(bool participantMutationBusy READ participantMutationBusy
                NOTIFY participantMutationBusyChanged)
+    Q_PROPERTY(bool commentMutationBusy READ commentMutationBusy
+               NOTIFY commentStateChanged)
 
     Q_PROPERTY(QString theme READ theme NOTIFY themeChanged)
     Q_PROPERTY(bool apiKeyConfigured READ apiKeyConfigured NOTIFY settingsChanged)
@@ -84,6 +86,7 @@ public:
     QString syncMessage() const { return syncMessage_; }
     bool checkingConnection() const { return checkingConnection_; }
     bool participantMutationBusy() const { return participantMutationBusy_; }
+    bool commentMutationBusy() const { return commentMutationBusy_; }
 
     QString theme() const { return settings_.theme(); }
     bool apiKeyConfigured() const { return !settings_.apiKey().trimmed().isEmpty(); }
@@ -121,6 +124,11 @@ public:
     Q_INVOKABLE void updateParticipant(qint64 userId, const QVariantMap &values);
     Q_INVOKABLE void deleteParticipant(qint64 userId);
     Q_INVOKABLE void setParticipantCrmTags(qint64 userId, const QVariantList &tagIds);
+    Q_INVOKABLE void loadParticipantComments(qint64 userId);
+    Q_INVOKABLE void addParticipantComment(qint64 userId, const QString &body, bool showToUser);
+    Q_INVOKABLE void updateParticipantComment(qint64 commentId, qint64 userId,
+                                             const QString &body, bool showToUser);
+    Q_INVOKABLE void deleteParticipantComment(qint64 commentId, qint64 userId);
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
@@ -149,6 +157,10 @@ signals:
     void participantMutationBusyChanged();
     void participantMutationFinished(bool ok, const QString &message, qint64 userId,
                                      const QString &operation);
+    void commentStateChanged();
+    void participantCommentsLoaded(qint64 userId, const QVariantList &comments,
+                                   const QString &error);
+    void participantCommentMutationFinished(bool ok, const QString &message, qint64 userId);
 
 private:
     bool matchesProjectTag(const QString &name) const;
@@ -163,6 +175,9 @@ private:
     void startParticipantMutation(const QString &operation, const UserWriteData &data,
                                   const QVector<qint64> &tagIds = {});
     void handleParticipantMutation();
+    void startCommentMutation(const QString &operation, qint64 commentId, qint64 userId,
+                              const QString &body, bool showToUser);
+    void handleCommentMutation();
     void configureTimers();
     void refreshAfterDatabaseChange();
     void clearDataState();
@@ -226,4 +241,14 @@ private:
     qint64 participantMutationId_ = 0;
     UserWriteData participantMutationData_;
     QVector<qint64> participantMutationTagIds_;
+
+    QFutureWatcher<UserCommentsResult> commentsWatcher_;
+    QFutureWatcher<UserCommentMutationResult> commentMutationWatcher_;
+    qint64 commentsUserId_ = 0;
+    bool commentMutationBusy_ = false;
+    QString commentMutationOperation_;
+    qint64 commentMutationCommentId_ = 0;
+    qint64 commentMutationUserId_ = 0;
+    QString commentMutationBody_;
+    bool commentMutationShowToUser_ = true;
 };

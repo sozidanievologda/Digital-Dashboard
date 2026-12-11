@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QStandardPaths>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -51,7 +54,8 @@ const QStringList kSchema = {
         "CREATE TABLE IF NOT EXISTS managers ("
         " id INTEGER PRIMARY KEY,"
         " created_at TEXT,"
-        " fetched_at TEXT NOT NULL"
+        " fetched_at TEXT NOT NULL,"
+        " name TEXT"
         ")"),
     QStringLiteral(
         "CREATE TABLE IF NOT EXISTS snapshots ("
@@ -106,6 +110,18 @@ const QStringList kSchema = {
         " id INTEGER PRIMARY KEY,"
         " name TEXT NOT NULL"
         ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS filials ("
+        " id INTEGER PRIMARY KEY,"
+        " name TEXT NOT NULL"
+        ")"),
+    QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS user_details ("
+        " user_id INTEGER PRIMARY KEY,"
+        " attributes_json TEXT NOT NULL DEFAULT '[]',"
+        " filials_json TEXT NOT NULL DEFAULT '[]',"
+        " links_json TEXT NOT NULL DEFAULT '{}'"
+        ")"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_user_tags_tag ON user_tags(tag_id)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_project ON users(is_project)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)"),
@@ -114,6 +130,26 @@ const QStringList kSchema = {
 QString nowIso()
 {
     return toIsoDateTime(QDateTime::currentDateTimeUtc());
+}
+
+QString userAttributesJson(const UserRow &user)
+{
+    return QString::fromUtf8(
+        QJsonDocument(QJsonArray::fromVariantList(user.attributes)).toJson(QJsonDocument::Compact));
+}
+
+QString userFilialsJson(const UserRow &user)
+{
+    QJsonArray filials;
+    for (qint64 id : user.filialIds)
+        filials.append(id);
+    return QString::fromUtf8(QJsonDocument(filials).toJson(QJsonDocument::Compact));
+}
+
+QString userLinksJson(const UserRow &user)
+{
+    return QString::fromUtf8(
+        QJsonDocument(QJsonObject::fromVariantMap(user.links)).toJson(QJsonDocument::Compact));
 }
 
 QVariant dateOrNull(const QDateTime &value)
@@ -134,7 +170,9 @@ bool isReferenceTable(const QString &table)
 {
     return table == QLatin1String("client_statuses")
         || table == QLatin1String("adv_sources")
-        || table == QLatin1String("create_sources");
+        || table == QLatin1String("create_sources")
+        || table == QLatin1String("filials")
+        || table == QLatin1String("managers");
 }
 
 }
@@ -273,6 +311,10 @@ bool Database::initSchema(QString *error)
             return false;
         }
     }
+
+    // Existing installations predate the manager name column.
+    QSqlQuery migrate(db_);
+    migrate.exec(QStringLiteral("ALTER TABLE managers ADD COLUMN name TEXT"));
     return true;
 }
 
@@ -442,6 +484,7 @@ bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &p
         QSqlQuery query(db_);
         for (const QString &sql : {
                  QStringLiteral("DELETE FROM user_tags"),
+                 QStringLiteral("DELETE FROM user_details"),
                  QStringLiteral("DELETE FROM users"),
                  QStringLiteral("DELETE FROM tags"),
              }) {
@@ -496,6 +539,24 @@ bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &p
             userQuery.addBindValue(user.email.isEmpty() ? QVariant() : QVariant(user.email));
             if (!userQuery.exec()) {
                 setError(userQuery.lastError().text());
+                rollback();
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        QSqlQuery detailQuery(db_);
+        detailQuery.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO user_details"
+            "(user_id, attributes_json, filials_json, links_json) VALUES (?, ?, ?, ?)"));
+        for (const UserRow &user : users) {
+            detailQuery.addBindValue(user.id);
+            detailQuery.addBindValue(userAttributesJson(user));
+            detailQuery.addBindValue(userFilialsJson(user));
+            detailQuery.addBindValue(userLinksJson(user));
+            if (!detailQuery.exec()) {
+                setError(detailQuery.lastError().text());
                 rollback();
                 break;
             }
@@ -568,6 +629,11 @@ bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &pr
             fail(query.lastError().text());
             break;
         }
+        if (!query.exec(QStringLiteral("DELETE FROM user_details WHERE user_id IN (%1)")
+                            .arg(ids.join(QLatin1Char(','))))) {
+            fail(query.lastError().text());
+            break;
+        }
     }
 
     if (ok) {
@@ -611,6 +677,23 @@ bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &pr
             userQuery.addBindValue(user.email.isEmpty() ? QVariant() : QVariant(user.email));
             if (!userQuery.exec()) {
                 fail(userQuery.lastError().text());
+                break;
+            }
+        }
+    }
+
+    if (ok) {
+        QSqlQuery detailQuery(db_);
+        detailQuery.prepare(QStringLiteral(
+            "INSERT OR REPLACE INTO user_details"
+            "(user_id, attributes_json, filials_json, links_json) VALUES (?, ?, ?, ?)"));
+        for (const UserRow &user : users) {
+            detailQuery.addBindValue(user.id);
+            detailQuery.addBindValue(userAttributesJson(user));
+            detailQuery.addBindValue(userFilialsJson(user));
+            detailQuery.addBindValue(userLinksJson(user));
+            if (!detailQuery.exec()) {
+                fail(detailQuery.lastError().text());
                 break;
             }
         }
@@ -664,12 +747,14 @@ bool Database::replaceManagers(const QVector<ManagerRow> &managers)
 
     QSqlQuery insert(db_);
     insert.prepare(QStringLiteral(
-        "INSERT OR REPLACE INTO managers(id, created_at, fetched_at) VALUES (?, ?, ?)"));
+        "INSERT OR REPLACE INTO managers(id, created_at, fetched_at, name) "
+        "VALUES (?, ?, ?, ?)"));
     const QString fetchedAt = nowIso();
     for (const ManagerRow &manager : managers) {
         insert.addBindValue(manager.id);
         insert.addBindValue(dateOrNull(manager.createdAt));
         insert.addBindValue(fetchedAt);
+        insert.addBindValue(manager.name);
         if (!insert.exec()) {
             setError(insert.lastError().text());
             db_.rollback();
@@ -829,6 +914,28 @@ UserRow Database::userById(qint64 id) const
     return row;
 }
 
+QVariantMap Database::userDetails(qint64 id) const
+{
+    QVariantMap result;
+    if (!isOpen() || id <= 0)
+        return result;
+
+    QSqlQuery query(db_);
+    query.prepare(QStringLiteral(
+        "SELECT attributes_json, filials_json, links_json FROM user_details WHERE user_id = ?"));
+    query.addBindValue(id);
+    if (!query.exec() || !query.next())
+        return result;
+
+    const QJsonDocument attributes = QJsonDocument::fromJson(query.value(0).toByteArray());
+    const QJsonDocument filials = QJsonDocument::fromJson(query.value(1).toByteArray());
+    const QJsonDocument links = QJsonDocument::fromJson(query.value(2).toByteArray());
+    result.insert(QStringLiteral("attributes"), attributes.array().toVariantList());
+    result.insert(QStringLiteral("filials"), filials.array().toVariantList());
+    result.insert(QStringLiteral("links"), links.object().toVariantMap());
+    return result;
+}
+
 bool Database::deleteUser(qint64 id)
 {
     if (!isOpen() || id <= 0)
@@ -843,6 +950,7 @@ bool Database::deleteUser(qint64 id)
              QStringLiteral("DELETE FROM participant_notes WHERE user_id = ?"),
              QStringLiteral("DELETE FROM local_user_tags WHERE user_id = ?"),
              QStringLiteral("DELETE FROM participant_work WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM user_details WHERE user_id = ?"),
              QStringLiteral("DELETE FROM user_tags WHERE user_id = ?"),
              QStringLiteral("DELETE FROM users WHERE id = ?"),
          }) {
