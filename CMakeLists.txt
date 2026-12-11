@@ -91,6 +91,7 @@ qt_add_qml_module(digital-dashboard
         qml/ParticipantEditor.qml
         qml/ParticipantTable.qml
         qml/ParticipantFiltersPopup.qml
+        qml/ParticipantColumnsPopup.qml
         qml/PillButton.qml
         qml/StatCard.qml
         qml/StatusChip.qml
