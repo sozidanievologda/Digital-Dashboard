@@ -173,7 +173,7 @@ Item {
 
     function openExport() {
         if (controller.participantTotal > 0)
-            saveDialog.open();
+            dialogs.openParticipantsFile();
     }
 
     function refreshDetail() {
@@ -242,7 +242,7 @@ Item {
         if (!page.detail.id)
             return;
         page.pendingDeleteParticipantId = page.detail.id;
-        deleteParticipantDialog.ask(
+        dialogs.askDeleteParticipant(
             "Удалить участника?",
             "Карточка «" + (page.detail.name || "Без имени") + "» будет удалена из CRM "
             + "и локальной базы. Локальные заметки тоже будут удалены.",
@@ -295,7 +295,7 @@ Item {
         pendingDeleteNoteId = note.id;
         pendingDeleteNoteBody = note.body;
         pendingDeleteNoteAuthor = note.author;
-        deleteNoteDialog.open();
+        dialogs.openDeleteNote();
     }
 
     function confirmDeleteNote() {
@@ -314,7 +314,6 @@ Item {
         pendingDeleteNoteId = -1;
         pendingDeleteNoteBody = "";
         pendingDeleteNoteAuthor = "";
-        deleteNoteDialog.close();
     }
 
     function undoDeleteNote() {
@@ -355,7 +354,7 @@ Item {
 
     function requestDeleteCrmComment(comment) {
         pendingDeleteCrmCommentId = comment.id;
-        deleteCrmCommentDialog.ask(
+        dialogs.askDeleteCrmComment(
             "Удалить комментарий CRM?",
             "Комментарий будет удалён из CRM и станет недоступен другим сотрудникам.",
             "Удалить", true);
@@ -716,7 +715,7 @@ Item {
 
     function openSelectionExport() {
         page.pendingSelectionIds = page.selectedIdList();
-        selectionSaveDialog.open();
+        dialogs.openSelectionFile();
     }
 
     function saveCurrentView(name) {
@@ -909,7 +908,7 @@ Item {
                 kind: "secondary"
                 compact: true
                 enabled: controller.participantTotal > 0
-                onClicked: saveDialog.open()
+                onClicked: dialogs.openParticipantsFile()
             }
 
             AppButton {
@@ -2017,11 +2016,22 @@ Item {
 
     Shortcut {
         sequence: "Escape"
-        enabled: page.detailOpen && !deleteNoteDialog.opened && !filtersPopup.opened
+        enabled: page.detailOpen && !dialogs.anyOpen && !filtersPopup.opened
                  && !columnsPopup.opened && !viewsPopup.anyOpen
                  && !tagPopup.opened && !participantEditor.opened
-                 && !deleteParticipantDialog.opened && !deleteCrmCommentDialog.opened
         onActivated: page.closeParticipant()
+    }
+
+    ParticipantDialogs {
+        id: dialogs
+        page: page
+        onDeleteParticipantConfirmed: page.confirmDeleteParticipant()
+        onDeleteNoteConfirmed: page.confirmDeleteNote()
+        onDeleteCrmCommentConfirmed: page.confirmDeleteCrmComment()
+        onParticipantsFileSelected: function(file) { controller.exportCsv(file); }
+        onSelectionFileSelected: function(file) {
+            controller.exportCsvSelection(page.pendingSelectionIds, file);
+        }
     }
 
     ParticipantEditor {
@@ -2034,52 +2044,5 @@ Item {
             else
                 controller.createParticipant(data);
         }
-    }
-
-    ConfirmDialog {
-        id: deleteParticipantDialog
-        title: "Удалить участника?"
-        confirmText: "Удалить"
-        danger: true
-        onConfirmed: page.confirmDeleteParticipant()
-    }
-
-    ConfirmDialog {
-        id: deleteNoteDialog
-        title: "Удалить заметку?"
-        text: "Заметку можно будет восстановить в течение нескольких секунд после удаления."
-        confirmText: "Удалить"
-        danger: true
-        onConfirmed: page.confirmDeleteNote()
-    }
-
-    ConfirmDialog {
-        id: deleteCrmCommentDialog
-        title: "Удалить комментарий CRM?"
-        text: "Комментарий будет удалён из CRM."
-        confirmText: "Удалить"
-        danger: true
-        onConfirmed: page.confirmDeleteCrmComment()
-    }
-
-    FileDialog {
-        id: saveDialog
-        title: "Экспорт участников"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["CSV (*.csv)"]
-        defaultSuffix: "csv"
-        currentFile: "participants-" + Qt.formatDate(new Date(), "yyyy-MM-dd") + ".csv"
-        onAccepted: controller.exportCsv(selectedFile)
-    }
-
-    FileDialog {
-        id: selectionSaveDialog
-        title: "Экспорт выбранных участников"
-        fileMode: FileDialog.SaveFile
-        nameFilters: ["CSV (*.csv)"]
-        defaultSuffix: "csv"
-        currentFile: "participants-selection-"
-                     + Qt.formatDate(new Date(), "yyyy-MM-dd") + ".csv"
-        onAccepted: controller.exportCsvSelection(page.pendingSelectionIds, selectedFile)
     }
 }
