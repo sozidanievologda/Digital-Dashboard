@@ -1,6 +1,7 @@
 #include "controller.h"
 
 #include "crmclient.h"
+#include "searchutils.h"
 
 #include <QCollator>
 #include <QDebug>
@@ -141,138 +142,6 @@ QString csvCell(QString value)
     return value;
 }
 
-QString normalizeSearchText(const QString &text)
-{
-    const QString folded = text.toCaseFolded();
-    QString normalized;
-    normalized.reserve(folded.size());
-    bool pendingSpace = false;
-
-    for (QChar character : folded) {
-        if (character == QChar(0x0451))
-            character = QChar(0x0435);
-
-        if (character.isLetterOrNumber()) {
-            if (pendingSpace && !normalized.isEmpty())
-                normalized.append(QLatin1Char(' '));
-            pendingSpace = false;
-            normalized.append(character);
-        } else {
-            pendingSpace = true;
-        }
-    }
-    return normalized;
-}
-
-QStringList searchWords(const QString &text)
-{
-    return normalizeSearchText(text).split(QLatin1Char(' '), Qt::SkipEmptyParts);
-}
-
-QString initialsForName(const QString &name)
-{
-    QString initials;
-    const QStringList parts = normalizeSearchText(name).split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    for (const QString &part : parts) {
-        if (!part.isEmpty())
-            initials.append(part.front());
-    }
-    return initials;
-}
-
-struct SearchFields
-{
-    QString name;
-    QString city;
-    QString tags;
-    QString contacts;
-    QString initials;
-    QString haystack;
-};
-
-SearchFields buildSearchFields(const UserRow &user, const QVector<UserTag> &tags)
-{
-    SearchFields fields;
-    fields.name = normalizeSearchText(user.name);
-    fields.city = normalizeSearchText(user.city);
-
-    QStringList tagNames;
-    tagNames.reserve(tags.size());
-    for (const UserTag &tag : tags)
-        tagNames.append(tag.name);
-
-    fields.tags = normalizeSearchText(tagNames.join(QLatin1Char(' ')));
-    fields.contacts = normalizeSearchText(user.phone + QLatin1Char(' ') + user.email);
-    fields.initials = initialsForName(user.name);
-    fields.haystack = fields.name + QLatin1Char(' ') + fields.city + QLatin1Char(' ')
-        + fields.tags + QLatin1Char(' ') + fields.contacts + QLatin1Char(' ') + fields.initials;
-    return fields;
-}
-
-bool matchesSearch(const SearchFields &fields, const QStringList &tokens)
-{
-    for (const QString &token : tokens) {
-        if (!token.isEmpty() && !fields.haystack.contains(token))
-            return false;
-    }
-    return true;
-}
-
-bool containsAll(const QString &haystack, const QStringList &tokens)
-{
-    if (haystack.isEmpty())
-        return false;
-    for (const QString &token : tokens) {
-        if (!token.isEmpty() && !haystack.contains(token))
-            return false;
-    }
-    return true;
-}
-
-int searchScore(const SearchFields &fields, const QStringList &tokens)
-{
-    if (tokens.isEmpty())
-        return 0;
-
-    const QString phrase = tokens.join(QLatin1Char(' '));
-    const QString compact = tokens.join(QString());
-    int score = 0;
-
-    if (fields.name == phrase)
-        score += 1000;
-    else if (!phrase.isEmpty() && fields.name.startsWith(phrase))
-        score += 800;
-
-    const QStringList nameParts = fields.name.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-    if (!nameParts.isEmpty() && !tokens.isEmpty() && nameParts.first().startsWith(tokens.first()))
-        score += 500;
-
-    if (!phrase.isEmpty() && fields.name.contains(phrase))
-        score += 200;
-
-    for (const QString &token : tokens) {
-        if (!token.isEmpty() && fields.name.contains(token))
-            score += 20;
-    }
-
-    if (!fields.initials.isEmpty() && !compact.isEmpty()) {
-        if (fields.initials == compact)
-            score += 400;
-        else if (fields.initials.startsWith(compact))
-            score += 250;
-        else if (fields.initials.contains(compact))
-            score += 150;
-    }
-
-    if (containsAll(fields.city, tokens))
-        score += 80;
-    if (containsAll(fields.tags, tokens))
-        score += 60;
-    if (containsAll(fields.contacts, tokens))
-        score += 40;
-
-    return score;
-}
 
 }
 
@@ -592,7 +461,7 @@ void DashboardController::reloadParticipants()
 {
     participantRows_.clear();
     outsideProjectMatches_ = 0;
-    searchTokens_ = searchWords(search_);
+    searchTokens_ = ParticipantSearch::words(search_);
 
     if (!db_.isOpen()) {
         participants_.setParticipants({});
@@ -635,14 +504,16 @@ void DashboardController::reloadParticipants()
     QVector<RankedRow> matched;
     matched.reserve(rows.size());
     for (const UserRow &row : rows) {
-        SearchFields fields = buildSearchFields(row, tagMap.value(row.id));
+        ParticipantSearch::Fields fields =
+            ParticipantSearch::fieldsFor(row, tagMap.value(row.id));
         const QStringList localTags = localTagMap.value(row.id);
         if (!localTags.isEmpty()) {
-            const QString localText = normalizeSearchText(localTags.join(QLatin1Char(' ')));
+            const QString localText =
+                ParticipantSearch::normalizeText(localTags.join(QLatin1Char(' ')));
             fields.tags += QLatin1Char(' ') + localText;
             fields.haystack += QLatin1Char(' ') + localText;
         }
-        if (!matchesSearch(fields, searchTokens_))
+        if (!ParticipantSearch::matches(fields, searchTokens_))
             continue;
 
         ParticipantRow item;
@@ -693,7 +564,7 @@ void DashboardController::reloadParticipants()
         if (!matchesParticipantFilters(item))
             continue;
 
-        matched.append({item, searchScore(fields, searchTokens_)});
+        matched.append({item, ParticipantSearch::score(fields, searchTokens_)});
     }
 
     if (!searchAllUsers_ && matched.isEmpty() && !searchTokens_.isEmpty()) {
@@ -715,8 +586,9 @@ void DashboardController::reloadParticipants()
             if (isProject)
                 continue;
 
-            const SearchFields fields = buildSearchFields(row, allTags.value(row.id));
-            if (matchesSearch(fields, searchTokens_))
+            const ParticipantSearch::Fields fields =
+                ParticipantSearch::fieldsFor(row, allTags.value(row.id));
+            if (ParticipantSearch::matches(fields, searchTokens_))
                 ++outsideProjectMatches_;
         }
     }
@@ -1327,7 +1199,7 @@ void DashboardController::exportCsvSelection(const QVariantList &ids, const QUrl
 QVariantList DashboardController::quickSearch(const QString &query, int limit) const
 {
     QVariantList result;
-    const QStringList tokens = searchWords(query);
+    const QStringList tokens = ParticipantSearch::words(query);
     if (tokens.isEmpty() || !db_.isOpen())
         return result;
 
@@ -1356,20 +1228,22 @@ QVariantList DashboardController::quickSearch(const QString &query, int limit) c
     for (const UserRow &row : rows) {
         const QVector<UserTag> userTags = tagMap.value(row.id);
         const QStringList localTags = localTagMap.value(row.id);
-        SearchFields fields = buildSearchFields(row, userTags);
+        ParticipantSearch::Fields fields =
+            ParticipantSearch::fieldsFor(row, userTags);
         if (!localTags.isEmpty()) {
-            const QString localText = normalizeSearchText(localTags.join(QLatin1Char(' ')));
+            const QString localText =
+                ParticipantSearch::normalizeText(localTags.join(QLatin1Char(' ')));
             fields.tags += QLatin1Char(' ') + localText;
             fields.haystack += QLatin1Char(' ') + localText;
         }
-        if (!matchesSearch(fields, tokens))
+        if (!ParticipantSearch::matches(fields, tokens))
             continue;
 
         Match match;
         match.row = row;
         match.tags = userTags;
         match.localTags = localTags;
-        match.score = searchScore(fields, tokens);
+        match.score = ParticipantSearch::score(fields, tokens);
         for (const UserTag &tag : userTags) {
             if (projectTagIds.contains(tag.id)) {
                 match.isProject = true;

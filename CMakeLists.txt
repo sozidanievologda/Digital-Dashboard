@@ -36,6 +36,8 @@ set(DIGITAL_DASHBOARD_CORE_SOURCES
     src/syncservice.cpp
     src/models.h
     src/models.cpp
+    src/searchutils.h
+    src/searchutils.cpp
     src/controller.h
     src/controller.cpp
 )
