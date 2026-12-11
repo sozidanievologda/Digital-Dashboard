@@ -192,7 +192,6 @@ private:
     static int ageFromBirthday(const QString &birthday);
     static QString ageGroupKey(int age);
     static QString referenceLabel(const QHash<qint64, QString> &map, int id);
-    static QVariantMap seriesPoint(const QDate &date, const QVariant &count, bool monthly);
 
     AppSettings settings_;
     Database db_;

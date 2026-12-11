@@ -38,6 +38,8 @@ set(DIGITAL_DASHBOARD_CORE_SOURCES
     src/models.cpp
     src/searchutils.h
     src/searchutils.cpp
+    src/historyservice.h
+    src/historyservice.cpp
     src/controller.h
     src/controller.cpp
 )
