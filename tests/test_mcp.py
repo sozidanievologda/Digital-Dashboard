@@ -612,6 +612,33 @@ class McpIntegrationTest(unittest.TestCase):
         failed, _ = self.session.tool("delete_participant", {"id": self.participant_id})
         self.assertTrue(failed)
 
+    def test_20_create_request_is_not_retried_on_server_error(self) -> None:
+        before = len(self.mock_server.users)
+        name = "Без Ретрая Тестович"
+        self.mock_server.fail_next_create_user = True
+
+        failed, payload = self.session.tool(
+            "create_participant", {"name": name}, timeout=30)
+        self.assertTrue(failed, payload)
+        self.assertFalse(self.mock_server.fail_next_create_user)
+        self.assertEqual(len(self.mock_server.users), before + 1,
+                         "non-idempotent POST /users must be attempted only once")
+
+        # The mock applied the write before returning 500; remove that record so
+        # it does not leak into later tests.
+        self.mock_server.users = [user for user in self.mock_server.users
+                                  if user.get("name") != name]
+        _, search = self.session.tool(
+            "search_participants", {"all_users": True, "query": name})
+        self.assertEqual(search["total"], 0)
+
+    def test_21_idempotent_get_is_retried(self) -> None:
+        self.mock_server.fail_next_users_get = True
+        failed, payload = self.session.tool("sync_crm", {}, timeout=120)
+        self.assertFalse(failed, payload)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(self.mock_server.fail_next_users_get)
+
     # --- side effects ---------------------------------------------------
 
     def test_98_sync_without_api_key_fails_fast(self) -> None:

@@ -163,6 +163,10 @@ class Handler(BaseHTTPRequestHandler):
             }
             apply_user_payload(user, body)
             users.append(user)
+            if self.server.fail_next_create_user:
+                self.server.fail_next_create_user = False
+                self._send(500, {"message": "Mock create failure"})
+                return
             self._send(200, user)
             return
 
@@ -284,6 +288,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/users":
+            if self.server.fail_next_users_get:
+                self.server.fail_next_users_get = False
+                self._send(500, {"message": "Mock users failure"})
+                return
             users = list(self.server.users)
             updated = query.get("updatedAt", [])
             if len(updated) >= 2:
@@ -354,6 +362,8 @@ def create_server(host: str = "127.0.0.1", port: int = 0, users: int = 1205,
     ]
     server.user_comments = []
     server.quiet = quiet
+    server.fail_next_create_user = False
+    server.fail_next_users_get = False
     return server
 
 

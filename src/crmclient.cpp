@@ -277,7 +277,8 @@ CrmClient::Response CrmClient::sendOnce(const QByteArray &verb,
 CrmClient::Response CrmClient::perform(const QByteArray &verb,
                                        const QUrl &url,
                                        const QJsonDocument *body,
-                                       bool withToken)
+                                       bool withToken,
+                                       bool retrySafe)
 {
     Response last;
     for (int attempt = 0; attempt < kAttempts; ++attempt) {
@@ -297,9 +298,14 @@ CrmClient::Response CrmClient::perform(const QByteArray &verb,
             continue;
         }
 
-        const bool retryable = response.status == 0 || response.status == 429
+        // 429 means the request was rejected before processing, so it is safe
+        // to retry even for non-idempotent POSTs. Timeouts and 5xx responses
+        // may have already changed server state, so only retry them for
+        // idempotent requests.
+        const bool retryableStatus = response.status == 0 || response.status == 429
             || response.status >= 500;
-        if (!retryable || attempt == kAttempts - 1)
+        const bool safeToRetry = retrySafe || response.status == 429;
+        if (!retryableStatus || !safeToRetry || attempt == kAttempts - 1)
             return response;
 
         const int delay = 500 * (1 << attempt) + QRandomGenerator::global()->bounded(300);
@@ -665,7 +671,7 @@ bool CrmClient::createUser(const UserWriteData &data, UserRow *created, QString 
 
     const QJsonDocument body(userPayload(data));
     const Response response = perform(QByteArrayLiteral("POST"),
-                                      QUrl(config_.usersUrl), &body, true);
+                                      QUrl(config_.usersUrl), &body, true, false);
     if (!response.ok) {
         if (error)
             *error = response.error;
@@ -785,7 +791,7 @@ bool CrmClient::createUserComment(qint64 userId, const QString &body, bool showT
 
     const Response response = perform(
         QByteArrayLiteral("POST"),
-        QUrl(config_.companyApi + QStringLiteral("/userComments")), &document, true);
+        QUrl(config_.companyApi + QStringLiteral("/userComments")), &document, true, false);
     if (!response.ok) {
         if (error)
             *error = response.error;

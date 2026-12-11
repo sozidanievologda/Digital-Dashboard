@@ -60,7 +60,8 @@ private:
     Response perform(const QByteArray &verb,
                      const QUrl &url,
                      const QJsonDocument *body,
-                     bool withToken);
+                     bool withToken,
+                     bool retrySafe = true);
     Response sendOnce(const QByteArray &verb,
                       const QUrl &url,
                       const QJsonDocument *body,
