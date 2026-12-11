@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -33,10 +34,10 @@ import mock_crm  # noqa: E402
 class McpSession:
     """Minimal stdio client for digital-dashboard-mcp."""
 
-    def __init__(self, binary: Path, base_url: str, db_path: Path, config_dir: Path):
+    def __init__(self, binary: Path, base_url: str, db_path: Path, config_dir: Path,
+                 api_key: str | None = "test"):
         env = os.environ.copy()
         env.update({
-            "DD_API_KEY": "test",
             "DD_AUTH_URL": f"{base_url}/auth/getToken",
             "DD_USERS_URL": f"{base_url}/users",
             "DD_MANAGERS_URL": f"{base_url}/managers",
@@ -47,6 +48,10 @@ class McpSession:
             "APPDATA": str(config_dir),
             "LOCALAPPDATA": str(config_dir),
         })
+        if api_key is None:
+            env.pop("DD_API_KEY", None)
+        else:
+            env["DD_API_KEY"] = api_key
         self.config_dir = config_dir
         self.proc = subprocess.Popen(
             [str(binary)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -608,6 +613,27 @@ class McpIntegrationTest(unittest.TestCase):
         self.assertTrue(failed)
 
     # --- side effects ---------------------------------------------------
+
+    def test_98_sync_without_api_key_fails_fast(self) -> None:
+        session = McpSession(
+            type(self).binary,
+            f"http://127.0.0.1:{self.mock_server.server_address[1]}",
+            Path(self.tmpdir) / "no-key.db",
+            Path(self.tmpdir) / "config-no-key",
+            api_key=None,
+        )
+        try:
+            session.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "no-key-test", "version": "1"}})
+            started = time.monotonic()
+            failed, payload = session.tool("sync_crm", {}, timeout=10)
+            elapsed = time.monotonic() - started
+        finally:
+            session.close()
+
+        self.assertTrue(failed, payload)
+        self.assertIn("ключ", payload["error"].lower())
+        self.assertLess(elapsed, 10, "sync_crm must not wait for the 10-minute timeout")
 
     def test_99_search_scope_is_not_persisted(self) -> None:
         config_dir = Path(self.tmpdir) / "config-persist"

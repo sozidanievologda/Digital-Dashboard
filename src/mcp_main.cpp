@@ -1088,6 +1088,11 @@ bool McpServer::waitComments(qint64 userId, const std::function<void()> &start,
 
 bool McpServer::waitSync(bool forceFull, QJsonObject *result)
 {
+    if (!controller_.apiKeyConfigured()) {
+        result->insert(QStringLiteral("error"),
+                       QStringLiteral("Сначала укажите API-ключ CRM в настройках."));
+        return false;
+    }
     if (controller_.syncing()) {
         result->insert(QStringLiteral("error"),
                        QStringLiteral("Синхронизация уже выполняется."));
