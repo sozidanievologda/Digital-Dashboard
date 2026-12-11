@@ -364,7 +364,7 @@ DashboardController::~DashboardController()
     statusTimer_.stop();
 }
 
-void DashboardController::initialize()
+void DashboardController::initialize(bool background)
 {
     QString error;
     if (!db_.open(settings_.databasePath(), &error)) {
@@ -373,17 +373,19 @@ void DashboardController::initialize()
         emit metricsChanged();
         emit participantsChanged();
         emit settingsChanged();
-        configureTimers();
+        if (background)
+            configureTimers();
         return;
     }
 
     refreshAfterDatabaseChange();
-    configureTimers();
+    if (background)
+        configureTimers();
     emit settingsChanged();
 
     const bool detailsMigration = apiKeyConfigured() && db_.countUsers() > 0
         && db_.meta(QStringLiteral("user_details_version")) != QLatin1String("1");
-    if (apiKeyConfigured()
+    if (background && apiKeyConfigured()
         && (detailsMigration || dataStatus_ != QLatin1String("live"))) {
         QTimer::singleShot(800, this, [this, detailsMigration]() {
             if (!syncing_)

@@ -22,8 +22,7 @@ if(QT_KNOWN_POLICY_QTP0004)
     qt_policy(SET QTP0004 NEW)
 endif()
 
-qt_add_executable(digital-dashboard
-    src/main.cpp
+set(DIGITAL_DASHBOARD_CORE_SOURCES
     src/types.h
     src/appsettings.h
     src/appsettings.cpp
@@ -39,6 +38,24 @@ qt_add_executable(digital-dashboard
     src/models.cpp
     src/controller.h
     src/controller.cpp
+)
+
+qt_add_executable(digital-dashboard
+    src/main.cpp
+    ${DIGITAL_DASHBOARD_CORE_SOURCES}
+)
+
+add_executable(digital-dashboard-mcp
+    src/mcp_main.cpp
+    ${DIGITAL_DASHBOARD_CORE_SOURCES}
+)
+
+target_link_libraries(digital-dashboard-mcp PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    Qt6::Sql
+    Qt6::Concurrent
 )
 
 if(WIN32)
@@ -97,7 +114,7 @@ target_link_libraries(digital-dashboard PRIVATE
     Qt6::Widgets
 )
 
-install(TARGETS digital-dashboard
+install(TARGETS digital-dashboard digital-dashboard-mcp
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )

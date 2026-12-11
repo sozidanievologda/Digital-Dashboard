@@ -58,7 +58,7 @@ public:
     explicit DashboardController(QObject *parent = nullptr);
     ~DashboardController() override;
 
-    void initialize();
+    void initialize(bool background = true);
 
     TagListModel *tagModel() { return &tags_; }
     ParticipantListModel *participantModel() { return &participants_; }
