@@ -257,7 +257,7 @@ QJsonArray toolDefinitions()
     updateProps.insert(QStringLiteral("id"), property(QStringLiteral("integer"),
                                                       QStringLiteral("ID участника")));
     tools.append(toolDefinition(QStringLiteral("update_participant"),
-                                QStringLiteral("Изменить участника в CRM"),
+                                QStringLiteral("Изменить участника в CRM. Поля, которые не переданы, сохраняют текущие значения"),
                                 schema(updateProps, {QStringLiteral("id"), QStringLiteral("name")})));
 
     tools.append(toolDefinition(QStringLiteral("delete_participant"),
@@ -379,18 +379,24 @@ QJsonObject objectArg(const QJsonObject &arguments, const QString &key)
     return arguments.value(key).toObject();
 }
 
-QVariantMap participantValues(const QJsonObject &arguments)
+QVariantMap participantValues(const QJsonObject &arguments, bool withDefaults)
 {
     QVariantMap values;
     for (const QString &key : {QStringLiteral("name"), QStringLiteral("phone"),
                                QStringLiteral("email"), QStringLiteral("city"),
                                QStringLiteral("birthday"), QStringLiteral("sex")}) {
-        values.insert(key, stringArg(arguments, key));
+        if (arguments.contains(key))
+            values.insert(key, stringArg(arguments, key));
+        else if (withDefaults)
+            values.insert(key, QString());
     }
-    values.insert(QStringLiteral("clientStateId"),
-                  intArg(arguments, QStringLiteral("clientStateId")));
-    values.insert(QStringLiteral("advSourceId"),
-                  intArg(arguments, QStringLiteral("advSourceId")));
+    for (const QString &key : {QStringLiteral("clientStateId"),
+                               QStringLiteral("advSourceId")}) {
+        if (arguments.contains(key))
+            values.insert(key, intArg(arguments, key));
+        else if (withDefaults)
+            values.insert(key, -1);
+    }
     return values;
 }
 
@@ -705,11 +711,12 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
     }
 
     if (name == QLatin1String("create_participant")) {
+        const QVariantMap values = participantValues(arguments, true);
         QJsonObject result;
         if (!waitParticipantMutation(
                 QStringLiteral("create"), 0,
-                [this, &arguments]() {
-                    controller_.createParticipant(participantValues(arguments));
+                [this, values]() {
+                    controller_.createParticipant(values);
                 },
                 &result)) {
             return toolError(QStringLiteral("Не удалось создать участника: %1")
@@ -722,11 +729,14 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         const qint64 id = idArg(arguments, QStringLiteral("id"));
         if (id <= 0)
             return toolError(QStringLiteral("Не указан id участника."));
+        const QVariantMap values = participantValues(arguments, false);
+        if (values.isEmpty())
+            return toolError(QStringLiteral("Не переданы поля для обновления участника."));
         QJsonObject result;
         if (!waitParticipantMutation(
                 QStringLiteral("update"), id,
-                [this, &arguments, id]() {
-                    controller_.updateParticipant(id, participantValues(arguments));
+                [this, id, values]() {
+                    controller_.updateParticipant(id, values);
                 },
                 &result)) {
             return toolError(QStringLiteral("Не удалось изменить участника: %1")

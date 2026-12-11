@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariantList>
@@ -87,6 +88,11 @@ struct UserWriteData
     QString sex;
     int clientStateId = -1;
     int advSourceId = -1;
+    // Names of the fields explicitly supplied by the caller. Partial updates
+    // must not send or clear fields that are missing from this set.
+    QSet<QString> fields;
+
+    bool hasField(const QString &field) const { return fields.contains(field); }
 };
 
 struct UserMutationResult

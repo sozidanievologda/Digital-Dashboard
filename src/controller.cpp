@@ -63,14 +63,38 @@ UserWriteData writeDataFromMap(const QVariantMap &values)
 {
     UserWriteData data;
     data.id = values.value(QStringLiteral("id")).toLongLong();
-    data.name = values.value(QStringLiteral("name")).toString().trimmed();
-    data.phone = values.value(QStringLiteral("phone")).toString().trimmed();
-    data.email = values.value(QStringLiteral("email")).toString().trimmed();
-    data.city = values.value(QStringLiteral("city")).toString().trimmed();
-    data.birthday = values.value(QStringLiteral("birthday")).toString().trimmed();
-    data.sex = values.value(QStringLiteral("sex")).toString().trimmed();
-    data.clientStateId = values.value(QStringLiteral("clientStateId"), -1).toInt();
-    data.advSourceId = values.value(QStringLiteral("advSourceId"), -1).toInt();
+
+    const QStringList textFields = {
+        QStringLiteral("name"), QStringLiteral("phone"), QStringLiteral("email"),
+        QStringLiteral("city"), QStringLiteral("birthday"), QStringLiteral("sex"),
+    };
+    for (const QString &field : textFields) {
+        if (!values.contains(field))
+            continue;
+        const QString value = values.value(field).toString().trimmed();
+        if (field == QLatin1String("name"))
+            data.name = value;
+        else if (field == QLatin1String("phone"))
+            data.phone = value;
+        else if (field == QLatin1String("email"))
+            data.email = value;
+        else if (field == QLatin1String("city"))
+            data.city = value;
+        else if (field == QLatin1String("birthday"))
+            data.birthday = value;
+        else
+            data.sex = value;
+        data.fields.insert(field);
+    }
+
+    if (values.contains(QStringLiteral("clientStateId"))) {
+        data.clientStateId = values.value(QStringLiteral("clientStateId")).toInt();
+        data.fields.insert(QStringLiteral("clientStateId"));
+    }
+    if (values.contains(QStringLiteral("advSourceId"))) {
+        data.advSourceId = values.value(QStringLiteral("advSourceId")).toInt();
+        data.fields.insert(QStringLiteral("advSourceId"));
+    }
     return data;
 }
 
@@ -1901,13 +1925,20 @@ void DashboardController::updateParticipant(qint64 userId, const QVariantMap &va
 
     UserWriteData data = writeDataFromMap(values);
     data.id = userId;
-    if (data.name.isEmpty()) {
+    if (data.fields.isEmpty()) {
+        const QString error = QStringLiteral("Не переданы поля для обновления участника.");
+        emit toast(error, true);
+        emit participantMutationFinished(false, error, userId, QStringLiteral("update"));
+        return;
+    }
+    if (data.hasField(QStringLiteral("name")) && data.name.isEmpty()) {
         const QString error = QStringLiteral("ФИО участника не может быть пустым.");
         emit toast(error, true);
         emit participantMutationFinished(false, error, userId, QStringLiteral("update"));
         return;
     }
-    if (!data.birthday.isEmpty() && !parseIsoDate(data.birthday).isValid()) {
+    if (data.hasField(QStringLiteral("birthday")) && !data.birthday.isEmpty()
+        && !parseIsoDate(data.birthday).isValid()) {
         const QString error = QStringLiteral("Дата рождения должна быть в формате ГГГГ-ММ-ДД.");
         emit toast(error, true);
         emit participantMutationFinished(false, error, userId, QStringLiteral("update"));
@@ -2073,16 +2104,23 @@ void DashboardController::handleParticipantMutation()
             for (const QVariant &filial : storedFilials)
                 user.filialIds.append(filial.toLongLong());
             user.links = details.value(QStringLiteral("links")).toMap();
-            user.name = participantMutationData_.name;
-            user.phone = participantMutationData_.phone;
-            user.email = participantMutationData_.email;
-            user.city = participantMutationData_.city;
-            user.birthday = participantMutationData_.birthday;
-            user.sex = participantMutationData_.sex;
-            if (participantMutationData_.clientStateId > 0)
-                user.clientStateId = participantMutationData_.clientStateId;
-            if (participantMutationData_.advSourceId > 0)
-                user.advSourceId = participantMutationData_.advSourceId;
+            const UserWriteData &data = participantMutationData_;
+            if (data.hasField(QStringLiteral("name")))
+                user.name = data.name;
+            if (data.hasField(QStringLiteral("phone")))
+                user.phone = data.phone;
+            if (data.hasField(QStringLiteral("email")))
+                user.email = data.email;
+            if (data.hasField(QStringLiteral("city")))
+                user.city = data.city;
+            if (data.hasField(QStringLiteral("birthday")))
+                user.birthday = data.birthday;
+            if (data.hasField(QStringLiteral("sex")))
+                user.sex = data.sex;
+            if (data.hasField(QStringLiteral("clientStateId")) && data.clientStateId > 0)
+                user.clientStateId = data.clientStateId;
+            if (data.hasField(QStringLiteral("advSourceId")) && data.advSourceId > 0)
+                user.advSourceId = data.advSourceId;
             user.updatedAt = QDateTime::currentDateTimeUtc();
         }
 

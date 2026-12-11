@@ -481,6 +481,30 @@ class McpIntegrationTest(unittest.TestCase):
         failed, _ = self.session.tool("update_participant", {"id": 0, "name": updated_name})
         self.assertTrue(failed)
 
+    def test_16b_partial_update_preserves_omitted_fields(self) -> None:
+        _, before = self.session.tool("get_participant", {"id": self.participant_id})
+        failed, payload = self.session.tool("update_participant", {
+            "id": self.participant_id,
+            "name": before["name"],
+        })
+        self.assertFalse(failed, payload)
+
+        _, after = self.session.tool("get_participant", {"id": self.participant_id})
+        for key in ("phone", "email", "city", "birthday", "sex", "status", "advSource"):
+            self.assertEqual(after[key], before[key], key)
+
+        crm_user = next(user for user in self.mock_server.users
+                        if user["id"] == self.participant_id)
+        self.assertEqual(crm_user["phone"], before["phone"])
+        self.assertEqual(crm_user["email"], before["email"])
+        attributes = {item.get("attributeAlias"):
+                      item.get("value", item.get("valueId"))
+                      for item in crm_user.get("attributes", [])}
+        self.assertEqual(attributes.get("city"), before["city"])
+        self.assertEqual(attributes.get("birthday"), before["birthday"])
+        expected_sex = "1" if before["sex"] == "Мужской" else "2"
+        self.assertEqual(str(attributes.get("sex")), expected_sex)
+
     def test_17_crm_tags(self) -> None:
         failed, payload = self.session.tool(
             "set_participant_crm_tags",
