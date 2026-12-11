@@ -54,6 +54,54 @@ if [[ -z "${QMAKE:-}" ]]; then
     fi
 fi
 
+# The application only uses SQLite. Qt distributions also ship SQL drivers for
+# optional databases, and some of them have dependencies that are not present
+# on Linux CI runners. Exclude them from deployment through a temporary qmake
+# wrapper instead of modifying the installed Qt tree.
+if [[ -n "${QMAKE:-}" ]]; then
+    qmake_path="$(command -v "$QMAKE" || true)"
+    if [[ -n "$qmake_path" ]]; then
+        qt_plugins="$("$qmake_path" -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
+        if [[ -d "$qt_plugins/sqldrivers" ]]; then
+            staged_plugins="$build_dir/qt-plugins"
+            rm -rf "$staged_plugins"
+            mkdir -p "$staged_plugins/sqldrivers"
+            for entry in "$qt_plugins"/*; do
+                [[ -e "$entry" ]] || continue
+                name="$(basename "$entry")"
+                [[ "$name" == "sqldrivers" ]] && continue
+                ln -s "$entry" "$staged_plugins/$name"
+            done
+            for driver in "$qt_plugins"/sqldrivers/libqsqlite.so \
+                           "$qt_plugins"/sqldrivers/libqsqlite3.so; do
+                if [[ -f "$driver" ]]; then
+                    cp -a "$driver" "$staged_plugins/sqldrivers/"
+                fi
+            done
+            if [[ -n "$(find "$staged_plugins/sqldrivers" -type f -print -quit)" ]]; then
+                qmake_wrapper="$build_dir/qmake-pruned"
+                {
+                    printf '#!/usr/bin/env bash\n'
+                    printf 'set -e\n'
+                    printf 'if [[ "$#" -eq 1 && "$1" == "-query" ]]; then\n'
+                    printf '    %q -query | sed %q\n' "$qmake_path" \
+                        "s|^QT_INSTALL_PLUGINS:.*|QT_INSTALL_PLUGINS:$staged_plugins|"
+                    printf '    exit 0\n'
+                    printf 'fi\n'
+                    printf 'if [[ "$#" -eq 2 && "$1" == "-query" && "$2" == "QT_INSTALL_PLUGINS" ]]; then\n'
+                    printf '    printf "%%s\\n" %q\n' "$staged_plugins"
+                    printf '    exit 0\n'
+                    printf 'fi\n'
+                    printf 'exec %q "$@"\n' "$qmake_path"
+                } > "$qmake_wrapper"
+                chmod +x "$qmake_wrapper"
+                export QMAKE="$qmake_wrapper"
+                echo "Deploying only the SQLite Qt driver"
+            fi
+        fi
+    fi
+fi
+
 export APPIMAGE_EXTRACT_AND_RUN=1
 export NO_STRIP=1
 export QML_SOURCES_PATHS="$root/qml"

@@ -43,8 +43,6 @@ AppImage:
 
 Скрипт сам скачивает `linuxdeploy` и Qt-плагин. Для запуска AppImage нужен FUSE 2; на системах без FUSE можно использовать `APPIMAGE_EXTRACT_AND_RUN=1`.
 
-Для сборки с полным набором Qt SQL-драйверов на Arch нужны `libfbclient`, `mariadb-libs`, `postgresql-libs` и `unixodbc`.
-
 Windows:
 
 ```powershell
