@@ -1049,8 +1049,15 @@ void DashboardController::setSearchAllUsers(bool allUsers)
 {
     if (searchAllUsers_ == allUsers)
         return;
-    searchAllUsers_ = allUsers;
     settings_.setSearchAllUsers(allUsers);
+    applySearchAllUsers(allUsers);
+}
+
+void DashboardController::applySearchAllUsers(bool allUsers)
+{
+    if (searchAllUsers_ == allUsers)
+        return;
+    searchAllUsers_ = allUsers;
     emit searchScopeChanged();
     reloadParticipants();
 }
@@ -1786,25 +1793,25 @@ void DashboardController::startCommentMutation(const QString &operation, qint64 
     if (userId <= 0 || (operation != QLatin1String("delete") && text.isEmpty())) {
         const QString error = QStringLiteral("Текст комментария не может быть пустым.");
         emit toast(error, true);
-        emit participantCommentMutationFinished(false, error, userId);
+        emit participantCommentMutationFinished(false, error, userId, 0);
         return;
     }
     if (text.length() > 1000) {
         const QString error = QStringLiteral("Комментарий слишком длинный (максимум 1000 символов).");
         emit toast(error, true);
-        emit participantCommentMutationFinished(false, error, userId);
+        emit participantCommentMutationFinished(false, error, userId, 0);
         return;
     }
     if (commentMutationBusy_) {
         const QString error = QStringLiteral("Дождитесь завершения предыдущей операции.");
         emit toast(error, true);
-        emit participantCommentMutationFinished(false, error, userId);
+        emit participantCommentMutationFinished(false, error, userId, 0);
         return;
     }
     if (!apiKeyConfigured()) {
         const QString error = QStringLiteral("Сначала укажите API-ключ CRM в настройках.");
         emit toast(error, true);
-        emit participantCommentMutationFinished(false, error, userId);
+        emit participantCommentMutationFinished(false, error, userId, 0);
         return;
     }
 
@@ -1851,7 +1858,7 @@ void DashboardController::handleCommentMutation()
 
     if (!result.ok) {
         emit toast(QStringLiteral("Не удалось сохранить комментарий: %1").arg(result.error), true);
-        emit participantCommentMutationFinished(false, result.error, userId);
+        emit participantCommentMutationFinished(false, result.error, userId, 0);
         return;
     }
 
@@ -1862,7 +1869,10 @@ void DashboardController::handleCommentMutation()
     else
         emit toast(QStringLiteral("Комментарий удалён из CRM."), false);
 
-    emit participantCommentMutationFinished(true, QString(), userId);
+    const qint64 commentId =
+        (operation == QLatin1String("create") || operation == QLatin1String("update"))
+            ? result.comment.id : 0;
+    emit participantCommentMutationFinished(true, QString(), userId, commentId);
     loadParticipantComments(userId);
 }
 
@@ -2112,30 +2122,35 @@ void DashboardController::handleParticipantMutation()
 
 bool DashboardController::addParticipantNote(qint64 userId, const QString &body)
 {
+    return addParticipantNoteReturningId(userId, body) > 0;
+}
+
+qint64 DashboardController::addParticipantNoteReturningId(qint64 userId, const QString &body)
+{
     if (db_.userById(userId).id <= 0) {
         emit toast(QStringLiteral("Участник не найден."), true);
-        return false;
+        return 0;
     }
 
     const QString text = body.trimmed();
     if (text.isEmpty()) {
         emit toast(QStringLiteral("Текст заметки не может быть пустым."), true);
-        return false;
+        return 0;
     }
     if (text.size() > 5000) {
         emit toast(QStringLiteral("Заметка слишком длинная (максимум 5000 символов)."), true);
-        return false;
+        return 0;
     }
 
     NoteRow created;
     if (!db_.addNote(userId, QStringLiteral("Куратор"), text, &created)) {
         emit toast(QStringLiteral("Не удалось сохранить заметку: %1").arg(db_.lastError()), true);
-        return false;
+        return 0;
     }
 
     updateNoteCount(userId);
     emit toast(QStringLiteral("Заметка добавлена."), false);
-    return true;
+    return created.id;
 }
 
 bool DashboardController::updateParticipantNote(qint64 noteId, const QString &body)

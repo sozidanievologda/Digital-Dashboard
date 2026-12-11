@@ -7,8 +7,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QSet>
 #include <QSettings>
 #include <QTimer>
+#include <QVector>
 
 #include <functional>
 #include <iostream>
@@ -20,6 +22,22 @@
 #endif
 
 namespace {
+
+const QStringList &supportedProtocolVersions()
+{
+    static const QStringList versions = {
+        QStringLiteral("2025-06-18"),
+        QStringLiteral("2025-03-26"),
+        QStringLiteral("2024-11-05"),
+    };
+    return versions;
+}
+
+QString negotiateProtocolVersion(const QString &requested)
+{
+    const QStringList &versions = supportedProtocolVersions();
+    return versions.contains(requested) ? requested : versions.first();
+}
 
 QString toolText(const QJsonObject &payload)
 {
@@ -94,9 +112,48 @@ QJsonObject arrayProperty(const QString &itemType, const QString &description)
     return value;
 }
 
-QJsonObject objectProperty(const QString &description)
+QJsonObject enumProperty(const QString &description, const QStringList &values)
 {
-    return property(QStringLiteral("object"), description);
+    QJsonObject value = property(QStringLiteral("string"), description);
+    value.insert(QStringLiteral("enum"), QJsonArray::fromStringList(values));
+    return value;
+}
+
+QJsonObject participantFiltersSchema()
+{
+    QJsonObject properties;
+    properties.insert(QStringLiteral("city"), property(
+        QStringLiteral("string"), QStringLiteral("Город, точное совпадение")));
+    properties.insert(QStringLiteral("age"), enumProperty(
+        QStringLiteral("Возрастная группа"),
+        {QStringLiteral("all"), QStringLiteral("under18"), QStringLiteral("18-24"),
+         QStringLiteral("25-34"), QStringLiteral("35-44"), QStringLiteral("45-54"),
+         QStringLiteral("55-64"), QStringLiteral("65+"), QStringLiteral("unknown")}));
+    properties.insert(QStringLiteral("sex"), enumProperty(
+        QStringLiteral("Пол"),
+        {QStringLiteral("all"), QStringLiteral("male"), QStringLiteral("female"),
+         QStringLiteral("unknown")}));
+    properties.insert(QStringLiteral("status"), property(
+        QStringLiteral("string"), QStringLiteral("Статус клиента CRM, точное совпадение")));
+    properties.insert(QStringLiteral("source"), property(
+        QStringLiteral("string"), QStringLiteral("Источник, точное совпадение")));
+    properties.insert(QStringLiteral("contacts"), enumProperty(
+        QStringLiteral("Наличие контактов"),
+        {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}));
+    properties.insert(QStringLiteral("notes"), enumProperty(
+        QStringLiteral("Наличие локальных заметок"),
+        {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}));
+    properties.insert(QStringLiteral("created"), property(
+        QStringLiteral("string"),
+        QStringLiteral("Создан за последние N дней (положительное число) или all")));
+    properties.insert(QStringLiteral("work"), enumProperty(
+        QStringLiteral("Отметка «в работе»"),
+        {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}));
+
+    QJsonObject schema;
+    schema.insert(QStringLiteral("type"), QStringLiteral("object"));
+    schema.insert(QStringLiteral("properties"), properties);
+    return schema;
 }
 
 QJsonObject participantProperties()
@@ -150,8 +207,7 @@ QJsonArray toolDefinitions()
                                                          QStringLiteral("Поиск по ФИО, телефону, email, городу и тегам")));
     searchProps.insert(QStringLiteral("all_users"), property(QStringLiteral("boolean"),
                                                              QStringLiteral("Искать по всей CRM, а не только по проекту")));
-    searchProps.insert(QStringLiteral("filters"), objectProperty(
-        QStringLiteral("Фильтры: city, age, sex, status, source, contacts, notes, created, work")));
+    searchProps.insert(QStringLiteral("filters"), participantFiltersSchema());
     searchProps.insert(QStringLiteral("sort_key"), property(QStringLiteral("string"),
                                                             QStringLiteral("Сортировка: relevance, name, city, age, sex, status, advSource, tags, notes, isProject, inWork, createdAt")));
     searchProps.insert(QStringLiteral("ascending"), property(QStringLiteral("boolean"),
@@ -293,7 +349,24 @@ QJsonArray toolDefinitions()
 QString stringArg(const QJsonObject &arguments, const QString &key,
                   const QString &fallback = {})
 {
-    return arguments.value(key).toString(fallback);
+    const QJsonValue value = arguments.value(key);
+    if (value.isUndefined() || value.isNull())
+        return fallback;
+    if (value.isString())
+        return value.toString();
+    if (value.isDouble() || value.isBool())
+        return value.toVariant().toString();
+    return fallback;
+}
+
+int intArg(const QJsonObject &arguments, const QString &key, int fallback = -1)
+{
+    const QJsonValue value = arguments.value(key);
+    if (value.isUndefined() || value.isNull())
+        return fallback;
+    bool ok = false;
+    const int result = value.toVariant().toInt(&ok);
+    return ok ? result : fallback;
 }
 
 qint64 idArg(const QJsonObject &arguments, const QString &key)
@@ -312,13 +385,94 @@ QVariantMap participantValues(const QJsonObject &arguments)
     for (const QString &key : {QStringLiteral("name"), QStringLiteral("phone"),
                                QStringLiteral("email"), QStringLiteral("city"),
                                QStringLiteral("birthday"), QStringLiteral("sex")}) {
-        values.insert(key, arguments.value(key).toString());
+        values.insert(key, stringArg(arguments, key));
     }
     values.insert(QStringLiteral("clientStateId"),
-                  arguments.value(QStringLiteral("clientStateId")).toInt(-1));
+                  intArg(arguments, QStringLiteral("clientStateId")));
     values.insert(QStringLiteral("advSourceId"),
-                  arguments.value(QStringLiteral("advSourceId")).toInt(-1));
+                  intArg(arguments, QStringLiteral("advSourceId")));
     return values;
+}
+
+QString filterText(const QJsonValue &value)
+{
+    if (value.isString())
+        return value.toString().trimmed();
+    if (value.isDouble())
+        return QString::number(value.toVariant().toLongLong());
+    if (value.isBool())
+        return value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+    return {};
+}
+
+QString validateFilters(const QJsonObject &filters)
+{
+    struct Rule
+    {
+        const char *key;
+        QStringList allowed;
+    };
+    const QVector<Rule> rules = {
+        {"sex", {QStringLiteral("all"), QStringLiteral("male"), QStringLiteral("female"),
+                 QStringLiteral("unknown")}},
+        {"age", {QStringLiteral("all"), QStringLiteral("under18"), QStringLiteral("18-24"),
+                 QStringLiteral("25-34"), QStringLiteral("35-44"), QStringLiteral("45-54"),
+                 QStringLiteral("55-64"), QStringLiteral("65+"),
+                 QStringLiteral("unknown")}},
+        {"contacts", {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}},
+        {"notes", {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}},
+        {"work", {QStringLiteral("all"), QStringLiteral("yes"), QStringLiteral("no")}},
+    };
+
+    for (const Rule &rule : rules) {
+        const QString key = QString::fromLatin1(rule.key);
+        if (!filters.contains(key))
+            continue;
+        const QString raw = filterText(filters.value(key));
+        const QString value = raw.toLower();
+        if (value.isEmpty() || rule.allowed.contains(value))
+            continue;
+        return QStringLiteral("Недопустимое значение filters.%1: «%2». Допустимо: %3.")
+            .arg(key, raw, rule.allowed.join(QStringLiteral(", ")));
+    }
+
+    if (filters.contains(QStringLiteral("created"))) {
+        const QString raw = filterText(filters.value(QStringLiteral("created")));
+        if (!raw.isEmpty() && raw.toLower() != QLatin1String("all")) {
+            bool ok = false;
+            const int days = raw.toInt(&ok);
+            if (!ok || days <= 0)
+                return QStringLiteral("filters.created должен быть положительным числом дней или all.");
+        }
+    }
+    return {};
+}
+
+QVariantMap normalizedFilters(const QJsonObject &filters)
+{
+    QVariantMap result;
+    for (auto it = filters.begin(); it != filters.end(); ++it) {
+        QString value = filterText(it.value());
+        if (it.key() == QLatin1String("sex") || it.key() == QLatin1String("age")
+            || it.key() == QLatin1String("contacts") || it.key() == QLatin1String("notes")
+            || it.key() == QLatin1String("work") || it.key() == QLatin1String("created")) {
+            value = value.toLower();
+        }
+        result.insert(it.key(), value);
+    }
+    return result;
+}
+
+QSet<qint64> knownTagIds(const DashboardController &controller)
+{
+    QSet<qint64> ids;
+    const QVariantList tags = controller.crmTags();
+    for (const QVariant &tag : tags) {
+        const qint64 id = tag.toMap().value(QStringLiteral("id")).toLongLong();
+        if (id > 0)
+            ids.insert(id);
+    }
+    return ids;
 }
 
 QJsonObject variantMapToJson(const QVariantMap &map)
@@ -344,9 +498,9 @@ private:
     bool waitParticipantMutation(const QString &operation, qint64 expectedId,
                                  const std::function<void()> &start, QJsonObject *result);
     bool waitCommentMutation(qint64 userId, const std::function<void()> &start,
-                             QJsonObject *result);
+                             QJsonObject *result, qint64 *commentId);
     bool waitComments(qint64 userId, const std::function<void()> &start,
-                      QJsonArray *comments);
+                      QJsonArray *comments, QString *error);
     bool waitSync(bool forceFull, QJsonObject *result);
 
     DashboardController &controller_;
@@ -389,6 +543,10 @@ QJsonObject McpServer::handle(const QJsonObject &request)
     const QString method = request.value(QStringLiteral("method")).toString();
     const QJsonValue id = request.value(QStringLiteral("id"));
 
+    // JSON-RPC 2.0: requests without an "id" are notifications, they must not be answered.
+    if (!request.contains(QStringLiteral("id")))
+        return {};
+
     if (method == QLatin1String("initialize")) {
         const QString requested = request.value(QStringLiteral("params")).toObject()
                                       .value(QStringLiteral("protocolVersion")).toString();
@@ -398,8 +556,7 @@ QJsonObject McpServer::handle(const QJsonObject &request)
         serverInfo.insert(QStringLiteral("name"), QStringLiteral("digital-dashboard"));
         serverInfo.insert(QStringLiteral("version"), QStringLiteral("1.0.0"));
         QJsonObject result;
-        result.insert(QStringLiteral("protocolVersion"),
-                      requested.isEmpty() ? QStringLiteral("2024-11-05") : requested);
+        result.insert(QStringLiteral("protocolVersion"), negotiateProtocolVersion(requested));
         result.insert(QStringLiteral("capabilities"), capabilities);
         result.insert(QStringLiteral("serverInfo"), serverInfo);
         return rpcResult(id, result);
@@ -433,14 +590,20 @@ QJsonObject McpServer::handle(const QJsonObject &request)
 QJsonObject McpServer::callTool(const QString &name, const QJsonObject &arguments)
 {
     if (name == QLatin1String("search_participants")) {
-        controller_.setSearchAllUsers(arguments.value(QStringLiteral("all_users")).toBool(false));
+        const QJsonObject filters = objectArg(arguments, QStringLiteral("filters"));
+        const QString filterError = validateFilters(filters);
+        if (!filterError.isEmpty())
+            return toolError(filterError);
+
+        controller_.applySearchAllUsers(
+            arguments.value(QStringLiteral("all_users")).toBool(false));
         controller_.setSearch(stringArg(arguments, QStringLiteral("query")));
-        controller_.setParticipantFilters(objectArg(arguments, QStringLiteral("filters")).toVariantMap());
+        controller_.setParticipantFilters(normalizedFilters(filters));
         controller_.setSort(stringArg(arguments, QStringLiteral("sort_key"),
                                       QStringLiteral("relevance")),
                             arguments.value(QStringLiteral("ascending")).toBool(true));
 
-        const int limit = qBound(1, arguments.value(QStringLiteral("limit")).toInt(50), 200);
+        const int limit = qBound(1, intArg(arguments, QStringLiteral("limit"), 50), 200);
         ParticipantListModel *model = controller_.participantModel();
         QJsonArray rows;
         for (int row = 0; row < model->rowCount() && row < limit; ++row) {
@@ -549,7 +712,8 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
                     controller_.createParticipant(participantValues(arguments));
                 },
                 &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+            return toolError(QStringLiteral("Не удалось создать участника: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
         return toolSuccess(result);
     }
@@ -565,7 +729,8 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
                     controller_.updateParticipant(id, participantValues(arguments));
                 },
                 &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+            return toolError(QStringLiteral("Не удалось изменить участника: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
         return toolSuccess(result);
     }
@@ -579,7 +744,8 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
                 QStringLiteral("delete"), id,
                 [this, id]() { controller_.deleteParticipant(id); },
                 &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+            return toolError(QStringLiteral("Не удалось удалить участника: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
         return toolSuccess(result);
     }
@@ -588,10 +754,28 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         const qint64 id = idArg(arguments, QStringLiteral("id"));
         if (id <= 0)
             return toolError(QStringLiteral("Не указан id участника."));
-        const QJsonArray tags = arguments.value(QStringLiteral("tag_ids")).toArray();
+        if (!arguments.contains(QStringLiteral("tag_ids"))
+            || !arguments.value(QStringLiteral("tag_ids")).isArray()) {
+            return toolError(QStringLiteral("Нужен массив tag_ids. Пустой массив снимает все теги."));
+        }
+
+        const QSet<qint64> known = knownTagIds(controller_);
         QVariantList tagIds;
-        for (const QJsonValue &tag : tags)
-            tagIds.append(tag.toVariant());
+        QStringList unknown;
+        for (const QJsonValue &tag : arguments.value(QStringLiteral("tag_ids")).toArray()) {
+            const qint64 tagId = tag.toVariant().toLongLong();
+            if (tagId <= 0)
+                return toolError(QStringLiteral("tag_ids должен содержать положительные целые ID."));
+            if (!known.contains(tagId))
+                unknown.append(QString::number(tagId));
+            tagIds.append(tagId);
+        }
+        if (!unknown.isEmpty()) {
+            return toolError(
+                QStringLiteral("Неизвестные ID тегов: %1. Проверьте list_crm_tags или выполните sync_crm.")
+                    .arg(unknown.join(QStringLiteral(", "))));
+        }
+
         QJsonObject result;
         if (!waitParticipantMutation(
                 QStringLiteral("tags"), id,
@@ -599,7 +783,8 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
                     controller_.setParticipantCrmTags(id, tagIds);
                 },
                 &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+            return toolError(QStringLiteral("Не удалось обновить теги: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
         return toolSuccess(result);
     }
@@ -608,11 +793,17 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         const qint64 id = idArg(arguments, QStringLiteral("id"));
         if (id <= 0)
             return toolError(QStringLiteral("Не указан id участника."));
+        if (!arguments.contains(QStringLiteral("in_work"))
+            || !arguments.value(QStringLiteral("in_work")).isBool()) {
+            return toolError(QStringLiteral("Нужен boolean in_work."));
+        }
         controller_.setParticipantsInWork(
             {QVariant(id)}, arguments.value(QStringLiteral("in_work")).toBool(true));
         QJsonObject result;
         result.insert(QStringLiteral("ok"), true);
         result.insert(QStringLiteral("id"), id);
+        result.insert(QStringLiteral("in_work"),
+                      arguments.value(QStringLiteral("in_work")).toBool());
         return toolSuccess(result);
     }
 
@@ -621,9 +812,12 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         if (id <= 0)
             return toolError(QStringLiteral("Не указан id участника."));
         QJsonArray comments;
+        QString error;
         if (!waitComments(id, [this, id]() { controller_.loadParticipantComments(id); },
-                          &comments)) {
-            return toolError(QStringLiteral("Не удалось загрузить комментарии."));
+                          &comments, &error)) {
+            return toolError(error.isEmpty()
+                                 ? QStringLiteral("Не удалось загрузить комментарии.")
+                                 : QStringLiteral("Не удалось загрузить комментарии: %1").arg(error));
         }
         QJsonObject result;
         result.insert(QStringLiteral("user_id"), id);
@@ -637,15 +831,18 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         if (id <= 0 || body.trimmed().isEmpty())
             return toolError(QStringLiteral("Нужны id участника и текст комментария."));
         QJsonObject result;
+        qint64 commentId = 0;
         if (!waitCommentMutation(
                 id,
                 [this, id, body, &arguments]() {
                     controller_.addParticipantComment(
                         id, body, arguments.value(QStringLiteral("show_to_user")).toBool(true));
                 },
-                &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+                &result, &commentId)) {
+            return toolError(QStringLiteral("Не удалось добавить комментарий: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
+        result.insert(QStringLiteral("comment_id"), commentId);
         return toolSuccess(result);
     }
 
@@ -656,6 +853,7 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         if (id <= 0 || commentId <= 0 || body.trimmed().isEmpty())
             return toolError(QStringLiteral("Нужны id участника, id комментария и текст."));
         QJsonObject result;
+        qint64 updatedCommentId = 0;
         if (!waitCommentMutation(
                 id,
                 [this, id, commentId, body, &arguments]() {
@@ -663,9 +861,12 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
                         commentId, id, body,
                         arguments.value(QStringLiteral("show_to_user")).toBool(true));
                 },
-                &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+                &result, &updatedCommentId)) {
+            return toolError(QStringLiteral("Не удалось изменить комментарий: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
+        result.insert(QStringLiteral("comment_id"),
+                      updatedCommentId > 0 ? updatedCommentId : commentId);
         return toolSuccess(result);
     }
 
@@ -675,14 +876,17 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         if (id <= 0 || commentId <= 0)
             return toolError(QStringLiteral("Нужны id участника и id комментария."));
         QJsonObject result;
+        qint64 ignored = 0;
         if (!waitCommentMutation(
                 id,
                 [this, id, commentId]() {
                     controller_.deleteParticipantComment(commentId, id);
                 },
-                &result)) {
-            return toolError(result.value(QStringLiteral("error")).toString());
+                &result, &ignored)) {
+            return toolError(QStringLiteral("Не удалось удалить комментарий: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         }
+        result.insert(QStringLiteral("comment_id"), commentId);
         return toolSuccess(result);
     }
 
@@ -691,11 +895,13 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
         const QString body = stringArg(arguments, QStringLiteral("body"));
         if (id <= 0 || body.trimmed().isEmpty())
             return toolError(QStringLiteral("Нужны id участника и текст заметки."));
-        if (!controller_.addParticipantNote(id, body))
+        const qint64 noteId = controller_.addParticipantNoteReturningId(id, body);
+        if (noteId <= 0)
             return toolError(QStringLiteral("Не удалось добавить заметку."));
         QJsonObject result;
         result.insert(QStringLiteral("ok"), true);
         result.insert(QStringLiteral("id"), id);
+        result.insert(QStringLiteral("note_id"), noteId);
         return toolSuccess(result);
     }
 
@@ -725,7 +931,8 @@ QJsonObject McpServer::callTool(const QString &name, const QJsonObject &argument
     if (name == QLatin1String("sync_crm")) {
         QJsonObject result;
         if (!waitSync(arguments.value(QStringLiteral("force_full")).toBool(false), &result))
-            return toolError(result.value(QStringLiteral("error")).toString());
+            return toolError(QStringLiteral("Не удалось синхронизировать CRM: %1")
+                                 .arg(result.value(QStringLiteral("error")).toString()));
         return toolSuccess(result);
     }
 
@@ -783,7 +990,7 @@ bool McpServer::waitParticipantMutation(const QString &operation, qint64 expecte
 }
 
 bool McpServer::waitCommentMutation(qint64 userId, const std::function<void()> &start,
-                                    QJsonObject *result)
+                                    QJsonObject *result, qint64 *commentId)
 {
     QEventLoop loop;
     QTimer timeout;
@@ -791,15 +998,17 @@ bool McpServer::waitCommentMutation(qint64 userId, const std::function<void()> &
     bool done = false;
     bool ok = false;
     QString message;
+    qint64 resultCommentId = 0;
 
     const QMetaObject::Connection connection = QObject::connect(
         &controller_, &DashboardController::participantCommentMutationFinished, &loop,
-        [&](bool success, const QString &error, qint64 eventUserId) {
+        [&](bool success, const QString &error, qint64 eventUserId, qint64 eventCommentId) {
             if (eventUserId != userId)
                 return;
             done = true;
             ok = success;
             message = error;
+            resultCommentId = eventCommentId;
             loop.quit();
         });
     QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
@@ -824,11 +1033,13 @@ bool McpServer::waitCommentMutation(qint64 userId, const std::function<void()> &
     }
     result->insert(QStringLiteral("ok"), true);
     result->insert(QStringLiteral("user_id"), userId);
+    if (commentId)
+        *commentId = resultCommentId;
     return true;
 }
 
 bool McpServer::waitComments(qint64 userId, const std::function<void()> &start,
-                             QJsonArray *comments)
+                             QJsonArray *comments, QString *errorOut)
 {
     QEventLoop loop;
     QTimer timeout;
@@ -857,6 +1068,8 @@ bool McpServer::waitComments(qint64 userId, const std::function<void()> &start,
     QObject::disconnect(connection);
     timeout.stop();
 
+    if (!error.isEmpty() && errorOut)
+        *errorOut = error;
     if (!done || !error.isEmpty())
         return false;
     *comments = QJsonArray::fromVariantList(result);

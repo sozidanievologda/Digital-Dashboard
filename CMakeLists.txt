@@ -134,3 +134,16 @@ if(WIN32)
     )
     install(SCRIPT ${deploy_script})
 endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME mcp_integration
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mcp.py
+                    --binary $<TARGET_FILE:digital-dashboard-mcp>)
+        set_tests_properties(mcp_integration PROPERTIES TIMEOUT 300)
+    else()
+        message(WARNING "Python 3 not found: MCP integration tests are disabled")
+    endif()
+endif()

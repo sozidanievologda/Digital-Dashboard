@@ -105,6 +105,9 @@ public:
 
     Q_INVOKABLE void setSearch(const QString &search);
     Q_INVOKABLE void setSearchAllUsers(bool allUsers);
+    // Changes the search scope for the current session without persisting it
+    // to QSettings. Used by non-GUI clients (MCP) that must not alter the app settings.
+    void applySearchAllUsers(bool allUsers);
     Q_INVOKABLE void setParticipantFilters(const QVariantMap &filters);
     Q_INVOKABLE void applyParticipantView(const QVariantMap &view);
     Q_INVOKABLE QVariantMap filterOptions() const;
@@ -130,6 +133,8 @@ public:
                                              const QString &body, bool showToUser);
     Q_INVOKABLE void deleteParticipantComment(qint64 commentId, qint64 userId);
     Q_INVOKABLE bool addParticipantNote(qint64 userId, const QString &body);
+    // Same as addParticipantNote but returns the new local note id (0 on failure).
+    qint64 addParticipantNoteReturningId(qint64 userId, const QString &body);
     Q_INVOKABLE bool updateParticipantNote(qint64 noteId, const QString &body);
     Q_INVOKABLE bool deleteParticipantNote(qint64 noteId);
     Q_INVOKABLE bool restoreParticipantNote(qint64 userId, const QString &author,
@@ -160,7 +165,8 @@ signals:
     void commentStateChanged();
     void participantCommentsLoaded(qint64 userId, const QVariantList &comments,
                                    const QString &error);
-    void participantCommentMutationFinished(bool ok, const QString &message, qint64 userId);
+    void participantCommentMutationFinished(bool ok, const QString &message, qint64 userId,
+                                            qint64 commentId);
 
 private:
     bool matchesProjectTag(const QString &name) const;
