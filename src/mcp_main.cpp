@@ -21,6 +21,10 @@
 #include <io.h>
 #endif
 
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
+
 namespace {
 
 const QStringList &supportedProtocolVersions()
@@ -1146,6 +1150,12 @@ int main(int argc, char *argv[])
 #ifdef Q_OS_WIN
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+#endif
+
+#ifdef Q_OS_UNIX
+    // The MCP server opens the same database and settings as the GUI. Keep any
+    // files it creates private even when it is launched by another process.
+    umask(0077);
 #endif
 
     QCoreApplication app(argc, argv);

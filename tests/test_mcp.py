@@ -670,6 +670,33 @@ class McpIntegrationTest(unittest.TestCase):
                 self.assertEqual(count, 0,
                                  f"{table} still contains data for deleted user {user_id}")
 
+    @unittest.skipUnless(os.name == "posix", "Unix file permissions only")
+    def test_23_mcp_files_are_private(self) -> None:
+        shared = Path(self.tmpdir) / "perm-dir"
+        shared.mkdir(mode=0o755, exist_ok=True)
+        os.chmod(shared, 0o755)
+        db_path = shared / "dashboard.db"
+
+        session = McpSession(
+            type(self).binary,
+            f"http://127.0.0.1:{self.mock_server.server_address[1]}",
+            db_path,
+            Path(self.tmpdir) / "config-perm",
+        )
+        try:
+            session.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                       "clientInfo": {"name": "perm-test", "version": "1"}})
+            failed, payload = session.tool("sync_crm", {"force_full": True}, timeout=120)
+            self.assertFalse(failed, payload)
+
+            for path in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
+                if not path.exists():
+                    continue
+                mode = stat.S_IMODE(path.stat().st_mode)
+                self.assertEqual(mode, 0o600, f"{path} must be owner-only, got {oct(mode)}")
+        finally:
+            session.close()
+
     # --- side effects ---------------------------------------------------
 
     def test_98_sync_without_api_key_fails_fast(self) -> None:
