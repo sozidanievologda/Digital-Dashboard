@@ -69,8 +69,8 @@ Popup {
                     spacing: 8
 
                     Rectangle {
-                        width: 16
-                        height: 16
+                        implicitWidth: 16
+                        implicitHeight: 16
                         radius: 4
                         color: modelData.key !== "name"
                                && !page.hiddenColumns[modelData.key]

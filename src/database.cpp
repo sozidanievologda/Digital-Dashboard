@@ -157,15 +157,6 @@ QVariant dateOrNull(const QDateTime &value)
     return value.isValid() ? QVariant(toIsoDateTime(value)) : QVariant();
 }
 
-QStringList placeholders(int count)
-{
-    QStringList parts;
-    parts.reserve(count);
-    for (int i = 0; i < count; ++i)
-        parts.append(QStringLiteral("?"));
-    return parts;
-}
-
 bool isReferenceTable(const QString &table)
 {
     return table == QLatin1String("client_statuses")

@@ -996,8 +996,8 @@ Item {
                             spacing: 8
 
                             Rectangle {
-                                width: 16
-                                height: 16
+                                implicitWidth: 16
+                                implicitHeight: 16
                                 radius: 4
                                 color: page.crmCommentShowToUser
                                        ? Theme.button : "transparent"
