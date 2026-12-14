@@ -215,7 +215,9 @@ DashboardController::~DashboardController()
 void DashboardController::initialize(bool background)
 {
     QString error;
+    qInfo().noquote() << "Opening database:" << settings_.databasePath();
     if (!db_.open(settings_.databasePath(), &error)) {
+        qCritical().noquote() << "Database open failed:" << error;
         lastError_ = error;
         dataStatus_ = QStringLiteral("error");
         emit metricsChanged();
@@ -225,6 +227,9 @@ void DashboardController::initialize(bool background)
             configureTimers();
         return;
     }
+    qInfo().noquote() << "Database opened:" << db_.path()
+                      << "users:" << db_.countUsers()
+                      << "apiKeyConfigured:" << apiKeyConfigured();
 
     refreshAfterDatabaseChange();
     if (background)

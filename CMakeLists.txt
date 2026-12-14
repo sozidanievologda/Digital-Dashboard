@@ -26,6 +26,8 @@ set(DIGITAL_DASHBOARD_CORE_SOURCES
     src/types.h
     src/appsettings.h
     src/appsettings.cpp
+    src/logging.h
+    src/logging.cpp
     src/database.h
     src/database.cpp
     src/crmclient.h

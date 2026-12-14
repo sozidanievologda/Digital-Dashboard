@@ -1,4 +1,5 @@
 #include "controller.h"
+#include "logging.h"
 #include "models.h"
 
 #include <QCoreApplication>
@@ -1158,12 +1159,15 @@ int main(int argc, char *argv[])
     umask(0077);
 #endif
 
-    QCoreApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("DigitalMentor"));
     QCoreApplication::setOrganizationDomain(QStringLiteral("digital-mentor.local"));
     QCoreApplication::setApplicationName(QStringLiteral("DigitalDashboard"));
     QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
+    Logging::install(QStringLiteral("digital-dashboard-mcp.log"));
+
+    QCoreApplication app(argc, argv);
+    qInfo().noquote() << "MCP server starting";
 
     DashboardController controller;
     controller.initialize(false);

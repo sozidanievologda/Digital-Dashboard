@@ -64,6 +64,14 @@ dist\digital-dashboard.exe
 
 API-ключ хранится локально в открытом виде. На Unix файлы создаются с правами только для владельца — это касается и GUI, и MCP-процесса.
 
+Логи приложения:
+
+- Linux: `~/.local/share/DigitalMentor/DigitalDashboard/digital-dashboard.log`
+- Windows: `%LOCALAPPDATA%\DigitalMentor\DigitalDashboard\digital-dashboard.log`
+- MCP: `digital-dashboard-mcp.log` в той же директории
+
+Путь можно переопределить переменной `DD_LOG_FILE`. Файл дописывается между запусками и ротируется в `.1` после 5 МБ. В лог попадают сообщения Qt/QML, ошибки открытия БД и запуска интерфейса.
+
 ## Документация
 
 - [Архитектура и структура проекта](docs/architecture.md)

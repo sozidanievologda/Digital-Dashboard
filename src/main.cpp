@@ -1,5 +1,6 @@
 #include "appsettings.h"
 #include "controller.h"
+#include "logging.h"
 #include "syncengine.h"
 
 #include <QAction>
@@ -72,6 +73,12 @@ void setupIdentity()
     QCoreApplication::setApplicationName(QStringLiteral("DigitalDashboard"));
     QCoreApplication::setApplicationVersion(QStringLiteral("1.0.0"));
     QSettings::setDefaultFormat(QSettings::IniFormat);
+}
+
+void logArguments()
+{
+    qInfo().noquote() << "Arguments:"
+                      << QCoreApplication::arguments().mid(1).join(QLatin1Char(' '));
 }
 
 void printUsage()
@@ -239,19 +246,25 @@ int main(int argc, char *argv[])
     }
 
     if (headless) {
-        QCoreApplication app(argc, argv);
         setupIdentity();
+        Logging::install(QStringLiteral("digital-dashboard.log"));
+        QCoreApplication app(argc, argv);
+        logArguments();
         return runHeadlessSync(forceFull);
     }
 
     if (!exportCsvPath.isEmpty()) {
-        QCoreApplication app(argc, argv);
         setupIdentity();
+        Logging::install(QStringLiteral("digital-dashboard.log"));
+        QCoreApplication app(argc, argv);
+        logArguments();
         return runHeadlessExport(exportCsvPath, initialSearch, allUsers);
     }
 
-    QApplication app(argc, argv);
     setupIdentity();
+    Logging::install(QStringLiteral("digital-dashboard.log"));
+    QApplication app(argc, argv);
+    logArguments();
     app.setApplicationDisplayName(QStringLiteral("Цифровой наставник — дашборд"));
 
     QQuickStyle::setStyle(QStringLiteral("Basic"));
@@ -272,16 +285,25 @@ int main(int argc, char *argv[])
         &engine,
         &QQmlApplicationEngine::objectCreationFailed,
         &app,
-        []() { QCoreApplication::exit(1); },
+        []() {
+            qCritical().noquote() << "QML object creation failed";
+            QCoreApplication::exit(1);
+        },
         Qt::QueuedConnection);
 
+    qInfo().noquote() << "Loading QML module DigitalDashboard/Main";
     engine.loadFromModule(QStringLiteral("DigitalDashboard"), QStringLiteral("Main"));
-    if (engine.rootObjects().isEmpty())
+    if (engine.rootObjects().isEmpty()) {
+        qCritical().noquote() << "QML engine loaded no root objects";
         return 1;
+    }
 
     auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-    if (mainWindow == nullptr)
+    if (mainWindow == nullptr) {
+        qCritical().noquote() << "QML root object is not a QQuickWindow";
         return 1;
+    }
+    qInfo().noquote() << "QML module loaded";
 
     QIcon appIcon(QStringLiteral(":/qt/qml/DigitalDashboard/qml/assets/logo.png"));
     if (appIcon.isNull())
