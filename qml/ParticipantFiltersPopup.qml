@@ -62,7 +62,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.cityOptions
-                    currentValue: page.filterDraft.city || "all"
+                    selectedValue: page.filterDraft.city || "all"
                     onActivated: page.filterDraft.city = currentValue
                 }
             }
@@ -74,7 +74,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.ageOptions
-                    currentValue: page.filterDraft.age || "all"
+                    selectedValue: page.filterDraft.age || "all"
                     onActivated: page.filterDraft.age = currentValue
                 }
             }
@@ -86,7 +86,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.sexOptions
-                    currentValue: page.filterDraft.sex || "all"
+                    selectedValue: page.filterDraft.sex || "all"
                     onActivated: page.filterDraft.sex = currentValue
                 }
             }
@@ -98,7 +98,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.statusOptions
-                    currentValue: page.filterDraft.status || "all"
+                    selectedValue: page.filterDraft.status || "all"
                     onActivated: page.filterDraft.status = currentValue
                 }
             }
@@ -110,7 +110,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.sourceOptions
-                    currentValue: page.filterDraft.source || "all"
+                    selectedValue: page.filterDraft.source || "all"
                     onActivated: page.filterDraft.source = currentValue
                 }
             }
@@ -122,7 +122,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.contactOptions
-                    currentValue: page.filterDraft.contacts || "all"
+                    selectedValue: page.filterDraft.contacts || "all"
                     onActivated: page.filterDraft.contacts = currentValue
                 }
             }
@@ -134,7 +134,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.notesOptions
-                    currentValue: page.filterDraft.notes || "all"
+                    selectedValue: page.filterDraft.notes || "all"
                     onActivated: page.filterDraft.notes = currentValue
                 }
             }
@@ -146,7 +146,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.createdOptions
-                    currentValue: page.filterDraft.created || "all"
+                    selectedValue: page.filterDraft.created || "all"
                     onActivated: page.filterDraft.created = currentValue
                 }
             }
@@ -158,7 +158,7 @@ Popup {
                 AppComboBox {
                     Layout.fillWidth: true
                     model: page.workOptions
-                    currentValue: page.filterDraft.work || "all"
+                    selectedValue: page.filterDraft.work || "all"
                     onActivated: page.filterDraft.work = currentValue
                 }
             }

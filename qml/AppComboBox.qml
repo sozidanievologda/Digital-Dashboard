@@ -4,11 +4,29 @@ import QtQuick.Controls.Basic
 ComboBox {
     id: root
 
+    property var selectedValue: undefined
+
     implicitHeight: 34
     implicitWidth: 180
     font.pixelSize: 12
     textRole: "label"
     valueRole: "value"
+
+    function syncSelectedValue() {
+        if (selectedValue === undefined || selectedValue === null)
+            return;
+        for (let i = 0; i < count; ++i) {
+            if (String(valueAt(i)) === String(selectedValue)) {
+                currentIndex = i;
+                return;
+            }
+        }
+        currentIndex = -1;
+    }
+
+    onSelectedValueChanged: syncSelectedValue()
+    onModelChanged: syncSelectedValue()
+    Component.onCompleted: syncSelectedValue()
 
     contentItem: Text {
         leftPadding: 10

@@ -244,7 +244,7 @@ Popup {
                     Layout.fillWidth: true
                     enabled: !root.busy
                     model: root.sexOptions
-                    currentValue: root.sexValue
+                    selectedValue: root.sexValue
                     onActivated: root.sexValue = currentValue
                 }
             }
@@ -257,7 +257,7 @@ Popup {
                     Layout.fillWidth: true
                     enabled: !root.busy
                     model: root.statusOptions
-                    currentValue: root.statusValue
+                    selectedValue: root.statusValue
                     onActivated: root.statusValue = Number(currentValue)
                 }
             }
@@ -271,7 +271,7 @@ Popup {
                     Layout.fillWidth: true
                     enabled: !root.busy
                     model: root.sourceOptions
-                    currentValue: root.sourceValue
+                    selectedValue: root.sourceValue
                     onActivated: root.sourceValue = Number(currentValue)
                 }
             }
