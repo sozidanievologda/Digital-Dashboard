@@ -89,7 +89,7 @@ MCP-сервер не имеет собственной аутентификац
 `src/logging.{h,cpp}` устанавливает Qt message handler до создания `QApplication`, поэтому в файл попадают в том числе ошибки загрузки платформенных плагинов и QML. Лог пишется в `AppDataLocation`:
 
 - Linux: `~/.local/share/DigitalMentor/DigitalDashboard/digital-dashboard.log`;
-- Windows: `%LOCALAPPDATA%\DigitalMentor\DigitalDashboard\digital-dashboard.log`;
+- Windows: `%APPDATA%\DigitalMentor\DigitalDashboard\digital-dashboard.log`;
 - MCP: `digital-dashboard-mcp.log` в той же директории.
 
 Переменная `DD_LOG_FILE` переопределяет путь. Файл дописывается между запусками, при размере больше 5 МБ переименовывается в `.1`. В лог также выводятся версия приложения, версия Qt, ОС, аргументы командной строки, путь к БД и результат загрузки QML.
