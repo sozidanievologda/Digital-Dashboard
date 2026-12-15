@@ -232,6 +232,13 @@ void DashboardController::initialize(bool background)
                       << "apiKeyConfigured:" << apiKeyConfigured();
 
     refreshAfterDatabaseChange();
+    if (db_.countUsers() > 0
+        && db_.meta(QStringLiteral("history_tag_signature"))
+               != projectTagSignature(settings_.projectTagPrefix(), settings_.projectTagNames())) {
+        rebuildProjectHistory();
+        recomputeMetrics();
+        reloadParticipants();
+    }
     if (background)
         configureTimers();
     emit settingsChanged();
@@ -2132,6 +2139,46 @@ QVariantMap DashboardController::settingsMap() const
     return settings_.toMap();
 }
 
+void DashboardController::rebuildProjectHistory()
+{
+    if (!db_.isOpen())
+        return;
+
+    const QVector<qint64> projectTagIds = tags_.allIds();
+    QSet<qint64> projectUserIds;
+    if (!projectTagIds.isEmpty()) {
+        const QVector<UserRow> users = db_.selectedUsers(projectTagIds);
+        for (const UserRow &row : users)
+            projectUserIds.insert(row.id);
+    }
+
+    if (!db_.setProjectUsers(projectUserIds)) {
+        qWarning().noquote() << "Failed to update project membership:" << db_.lastError();
+        return;
+    }
+
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    QVector<SnapshotRow> rows = HistoryService::backfill(
+        db_, settings_.projectStartDate(), now);
+    SnapshotRow live;
+    live.date = QDate::currentDate();
+    live.takenAt = now;
+    live.projectUsers = db_.countProjectUsers();
+    live.totalUsers = db_.countUsers();
+    live.volunteers = db_.countManagers();
+    live.source = QStringLiteral("live");
+    rows.append(live);
+
+    if (!db_.replaceSnapshots(rows)) {
+        qWarning().noquote() << "Failed to rebuild project history:" << db_.lastError();
+        return;
+    }
+    db_.setMeta(QStringLiteral("history_tag_signature"),
+                projectTagSignature(settings_.projectTagPrefix(), settings_.projectTagNames()));
+    qInfo().noquote() << "Project history rebuilt; project users:" << live.projectUsers
+                      << "days:" << rows.size();
+}
+
 void DashboardController::saveSettings(const QVariantMap &values)
 {
     const QString oldPath = settings_.databasePath();
@@ -2159,6 +2206,12 @@ void DashboardController::saveSettings(const QVariantMap &values)
     } else {
         loadReferenceCache();
         loadTagsAndSelection();
+    }
+
+    if (projectTagsChanged && db_.isOpen())
+        rebuildProjectHistory();
+
+    if (oldPath == newPath || db_.isOpen()) {
         recomputeMetrics();
         reloadParticipants();
     }

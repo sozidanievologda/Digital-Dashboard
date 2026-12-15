@@ -185,6 +185,7 @@ private:
     void handleCommentMutation();
     void configureTimers();
     void refreshAfterDatabaseChange();
+    void rebuildProjectHistory();
     void clearDataState();
     void updateNoteCount(qint64 userId);
 

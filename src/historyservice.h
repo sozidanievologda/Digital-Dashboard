@@ -13,6 +13,9 @@ class Database;
 class HistoryService
 {
 public:
+    static QVector<SnapshotRow> backfill(const Database &db,
+                                         const QString &projectStartDate,
+                                         const QDateTime &now);
     static QVariantMap build(const Database &db,
                              const QString &projectStartDate,
                              const QVector<qint64> &selectedIds,

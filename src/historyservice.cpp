@@ -49,6 +49,62 @@ QVariantMap seriesPoint(const QDate &date, const QVariant &count, bool monthly)
 
 }
 
+QVector<SnapshotRow> HistoryService::backfill(const Database &db,
+                                              const QString &projectStartDate,
+                                              const QDateTime &now)
+{
+    QVector<SnapshotRow> rows;
+
+    QDate start = parseIsoDate(projectStartDate);
+    if (!start.isValid())
+        start = QDate(2025, 2, 1);
+    const QDate end = QDate::currentDate().addDays(-1);
+    if (!start.isValid() || start > end)
+        return rows;
+
+    const QVector<QDate> projectDates = db.projectCreatedDates();
+    const QVector<QDate> allDates = db.allUserCreatedDates();
+    const QVector<QDate> managerDates = db.managerCreatedDates();
+
+    auto daily = [start, end](const QVector<QDate> &dates) {
+        QHash<QDate, int> perDay;
+        int baseline = 0;
+        for (const QDate &day : dates) {
+            if (!day.isValid())
+                continue;
+            if (day < start)
+                ++baseline;
+            else if (day <= end)
+                perDay[day] += 1;
+        }
+        return qMakePair(baseline, perDay);
+    };
+
+    const auto project = daily(projectDates);
+    const auto all = daily(allDates);
+    const auto managers = daily(managerDates);
+
+    int projectCurrent = project.first;
+    int allCurrent = all.first;
+    int managersCurrent = managers.first;
+
+    for (QDate cursor = start; cursor <= end; cursor = cursor.addDays(1)) {
+        projectCurrent += project.second.value(cursor, 0);
+        allCurrent += all.second.value(cursor, 0);
+        managersCurrent += managers.second.value(cursor, 0);
+
+        SnapshotRow row;
+        row.date = cursor;
+        row.takenAt = now;
+        row.projectUsers = projectCurrent;
+        row.totalUsers = allCurrent;
+        row.volunteers = managersCurrent;
+        row.source = QStringLiteral("backfill");
+        rows.append(row);
+    }
+    return rows;
+}
+
 QVariantMap HistoryService::build(const Database &db,
                                   const QString &projectStartDate,
                                   const QVector<qint64> &selectedIds,

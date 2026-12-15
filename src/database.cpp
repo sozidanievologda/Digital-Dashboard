@@ -740,6 +740,42 @@ bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &pr
     return true;
 }
 
+bool Database::setProjectUsers(const QSet<qint64> &projectUserIds)
+{
+    if (!isOpen())
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery reset(db_);
+    if (!reset.exec(QStringLiteral("UPDATE users SET is_project = 0"))) {
+        setError(reset.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    QSqlQuery mark(db_);
+    mark.prepare(QStringLiteral("UPDATE users SET is_project = 1 WHERE id = ?"));
+    for (qint64 userId : projectUserIds) {
+        mark.addBindValue(userId);
+        if (!mark.exec()) {
+            setError(mark.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
 bool Database::replaceManagers(const QVector<ManagerRow> &managers)
 {
     if (!isOpen())
@@ -1448,6 +1484,52 @@ bool Database::insertSnapshots(const QVector<SnapshotRow> &rows)
         query.addBindValue(row.source.isEmpty() ? QStringLiteral("backfill") : row.source);
         if (!query.exec()) {
             setError(query.lastError().text());
+            db_.rollback();
+            return false;
+        }
+    }
+
+    if (!db_.commit()) {
+        setError(db_.lastError().text());
+        db_.rollback();
+        return false;
+    }
+    return true;
+}
+
+bool Database::replaceSnapshots(const QVector<SnapshotRow> &rows)
+{
+    if (!isOpen())
+        return false;
+
+    if (!db_.transaction()) {
+        setError(db_.lastError().text());
+        return false;
+    }
+
+    QSqlQuery clear(db_);
+    if (!clear.exec(QStringLiteral("DELETE FROM snapshots"))) {
+        setError(clear.lastError().text());
+        db_.rollback();
+        return false;
+    }
+
+    QSqlQuery insert(db_);
+    insert.prepare(QStringLiteral(
+        "INSERT OR REPLACE INTO snapshots"
+        "(snapshot_date, taken_at, project_users, total_users, volunteers, source) "
+        "VALUES (?, ?, ?, ?, ?, ?)"));
+    for (const SnapshotRow &row : rows) {
+        if (!row.date.isValid())
+            continue;
+        insert.addBindValue(row.date.toString(Qt::ISODate));
+        insert.addBindValue(row.takenAt.isValid() ? toIsoDateTime(row.takenAt) : nowIso());
+        insert.addBindValue(row.projectUsers);
+        insert.addBindValue(row.totalUsers);
+        insert.addBindValue(row.volunteers);
+        insert.addBindValue(row.source.isEmpty() ? QStringLiteral("backfill") : row.source);
+        if (!insert.exec()) {
+            setError(insert.lastError().text());
             db_.rollback();
             return false;
         }

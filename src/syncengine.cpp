@@ -2,9 +2,9 @@
 
 #include "crmclient.h"
 #include "database.h"
+#include "historyservice.h"
 
 #include <QDebug>
-#include <QHash>
 #include <QSet>
 #include <QUuid>
 
@@ -38,60 +38,6 @@ QSet<qint64> projectIdsFor(const QVector<UserRow> &users,
         }
     }
     return ids;
-}
-
-QVector<SnapshotRow> buildBackfill(Database &db, const SyncConfig &config, const QDateTime &now)
-{
-    QVector<SnapshotRow> rows;
-
-    QDate start = parseIsoDate(config.projectStartDate);
-    if (!start.isValid())
-        start = QDate(2025, 2, 1);
-    const QDate end = QDate::currentDate().addDays(-1);
-    if (!start.isValid() || start > end)
-        return rows;
-
-    const QVector<QDate> projectDates = db.projectCreatedDates();
-    const QVector<QDate> allDates = db.allUserCreatedDates();
-    const QVector<QDate> managerDates = db.managerCreatedDates();
-
-    auto daily = [start, end](const QVector<QDate> &dates) {
-        QHash<QDate, int> perDay;
-        int baseline = 0;
-        for (const QDate &day : dates) {
-            if (!day.isValid())
-                continue;
-            if (day < start)
-                ++baseline;
-            else if (day <= end)
-                perDay[day] += 1;
-        }
-        return qMakePair(baseline, perDay);
-    };
-
-    const auto project = daily(projectDates);
-    const auto all = daily(allDates);
-    const auto managers = daily(managerDates);
-
-    int projectCurrent = project.first;
-    int allCurrent = all.first;
-    int managersCurrent = managers.first;
-
-    for (QDate cursor = start; cursor <= end; cursor = cursor.addDays(1)) {
-        projectCurrent += project.second.value(cursor, 0);
-        allCurrent += all.second.value(cursor, 0);
-        managersCurrent += managers.second.value(cursor, 0);
-
-        SnapshotRow row;
-        row.date = cursor;
-        row.takenAt = now;
-        row.projectUsers = projectCurrent;
-        row.totalUsers = allCurrent;
-        row.volunteers = managersCurrent;
-        row.source = QStringLiteral("backfill");
-        rows.append(row);
-    }
-    return rows;
 }
 
 }
@@ -282,7 +228,7 @@ SyncResult SyncEngine::run(const SyncConfig &config, bool forceFull, const Progr
 
     report(QStringLiteral("Подготовка истории…"), 90);
     if (!db.minSnapshotDate().isValid()) {
-        const QVector<SnapshotRow> rows = buildBackfill(db, config, now);
+        const QVector<SnapshotRow> rows = HistoryService::backfill(db, config.projectStartDate, now);
         if (!rows.isEmpty() && !db.insertSnapshots(rows))
             qWarning().noquote() << "Не удалось сохранить оценочную историю:" << db.lastError();
         qInfo().noquote() << "Оценочная история:" << rows.size() << "дней";
@@ -301,6 +247,8 @@ SyncResult SyncEngine::run(const SyncConfig &config, bool forceFull, const Progr
     snapshot.source = QStringLiteral("live");
     if (!db.upsertSnapshot(snapshot))
         qWarning().noquote() << "Не удалось сохранить снапшот:" << db.lastError();
+    db.setMeta(QStringLiteral("history_tag_signature"),
+               projectTagSignature(config.projectTagPrefix, config.projectTagNames));
 
     const QString finished = nowIso();
     db.setMeta(QStringLiteral("last_success_at"), finished);

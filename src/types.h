@@ -27,6 +27,11 @@ inline QString toIsoDateTime(const QDateTime &value)
     return value.isValid() ? value.toUTC().toString(Qt::ISODate) : QString();
 }
 
+inline QString projectTagSignature(const QString &prefix, const QStringList &names)
+{
+    return prefix + QLatin1Char('\n') + names.join(QLatin1Char('\n'));
+}
+
 inline QDate parseIsoDate(const QString &value)
 {
     return QDate::fromString(value.left(10), Qt::ISODate);

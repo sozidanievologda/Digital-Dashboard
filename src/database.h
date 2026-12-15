@@ -39,6 +39,7 @@ public:
 
     bool replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &projectIds);
     bool upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &projectIds);
+    bool setProjectUsers(const QSet<qint64> &projectUserIds);
     bool replaceManagers(const QVector<ManagerRow> &managers);
     bool replaceReference(const QString &table, const QVector<ReferenceRow> &rows);
 
@@ -70,6 +71,7 @@ public:
 
     bool upsertSnapshot(const SnapshotRow &row);
     bool insertSnapshots(const QVector<SnapshotRow> &rows);
+    bool replaceSnapshots(const QVector<SnapshotRow> &rows);
     bool latestSnapshot(SnapshotRow *row) const;
     bool snapshotBefore(const QDate &day, SnapshotRow *row) const;
     QVector<SnapshotRow> snapshots(const QDate &start, const QDate &end) const;
