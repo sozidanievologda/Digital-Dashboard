@@ -20,6 +20,8 @@ Item {
     property int calendarYear: new Date().getFullYear()
     property int pendingRemoveTagId: 0
     property string pendingRemoveTagName: ""
+    property var selectedTagValue: ""
+    property var availableTagOptions: [{ value: "", label: "Выберите тег из CRM" }]
 
     readonly property var monthNames: [
         "январь", "февраль", "март", "апрель", "май", "июнь",
@@ -191,11 +193,31 @@ Item {
     }
 
     function addTag() {
-        if (controller.addTag(tagInput.text))
-            tagInput.text = "";
+        const value = page.selectedTagValue;
+        if (value === undefined || value === null || value === "")
+            return;
+        if (controller.addTag(tagSelector.currentText))
+            page.selectedTagValue = "";
     }
 
-    Component.onCompleted: reloadChart()
+    function refreshAvailableTags() {
+        const tags = controller.crmTags() || [];
+        const options = [];
+        for (let i = 0; i < tags.length; ++i) {
+            if (!tags[i].project)
+                options.push({ value: tags[i].id, label: tags[i].name });
+        }
+        page.availableTagOptions = options.length > 0
+                ? [{ value: "", label: "Выберите тег из CRM" }].concat(options)
+                : [{ value: "", label: "Нет доступных тегов CRM" }];
+        if (options.length === 0)
+            page.selectedTagValue = "";
+    }
+
+    Component.onCompleted: {
+        reloadChart();
+        refreshAvailableTags();
+    }
     onPeriodChanged: reloadChart()
     onGroupChanged: reloadChart()
 
@@ -203,6 +225,7 @@ Item {
         target: controller
         function onDataRevisionChanged() {
             page.reloadChart();
+            page.refreshAvailableTags();
         }
     }
 
@@ -708,16 +731,20 @@ Item {
                             Layout.fillWidth: true
                             spacing: 6
 
-                            AppTextField {
-                                id: tagInput
+                            AppComboBox {
+                                id: tagSelector
                                 Layout.fillWidth: true
-                                placeholderText: "Добавить тег из CRM"
-                                onAccepted: page.addTag()
+                                model: page.availableTagOptions
+                                selectedValue: page.selectedTagValue
+                                onActivated: page.selectedTagValue = currentValue
                             }
 
                             AppButton {
                                 text: "Добавить"
                                 compact: true
+                                enabled: page.selectedTagValue !== undefined
+                                         && page.selectedTagValue !== null
+                                         && String(page.selectedTagValue).length > 0
                                 onClicked: page.addTag()
                             }
                         }
