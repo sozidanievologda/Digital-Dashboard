@@ -101,6 +101,7 @@ qt_add_qml_module(digital-dashboard
         qml/ParticipantDialogs.qml
         qml/PillButton.qml
         qml/StatCard.qml
+        qml/VolunteerStatCard.qml
         qml/StatusChip.qml
         qml/Sidebar.qml
         qml/Toast.qml

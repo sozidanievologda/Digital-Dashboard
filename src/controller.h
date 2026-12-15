@@ -121,6 +121,7 @@ public:
     Q_INVOKABLE QString highlight(const QString &text, const QColor &color) const;
     Q_INVOKABLE void exportCsv(const QUrl &fileUrl);
     Q_INVOKABLE QVariantMap participantDetail(qint64 userId) const;
+    Q_INVOKABLE QVariantMap volunteerStats() const;
     Q_INVOKABLE QVariantList referenceOptions(const QString &kind) const;
     Q_INVOKABLE QVariantList crmTags() const;
     Q_INVOKABLE void createParticipant(const QVariantMap &values);

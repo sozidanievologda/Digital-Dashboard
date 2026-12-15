@@ -387,6 +387,45 @@ void DashboardController::recomputeMetrics()
     emit metricsChanged();
 }
 
+QVariantMap DashboardController::volunteerStats() const
+{
+    QVariantMap result;
+    result.insert(QStringLiteral("total"), db_.countManagers());
+    result.insert(QStringLiteral("newLast30Days"), 0);
+    result.insert(QStringLiteral("monthly"), QVariantList());
+    if (!db_.isOpen())
+        return result;
+
+    const QDate today = QDate::currentDate();
+    const QDate firstDay = today.addDays(-29);
+    const QDate monthStart(today.year(), today.month(), 1);
+
+    QHash<QDate, int> perMonth;
+    int recent = 0;
+    for (const QDate &day : db_.managerCreatedDates()) {
+        if (!day.isValid())
+            continue;
+        if (day >= firstDay)
+            ++recent;
+        const QDate month(day.year(), day.month(), 1);
+        if (month >= monthStart.addMonths(-11))
+            perMonth[month] += 1;
+    }
+
+    QVariantList monthly;
+    for (int offset = 11; offset >= 0; --offset) {
+        const QDate month = monthStart.addMonths(-offset);
+        QVariantMap point;
+        point.insert(QStringLiteral("date"), month.toString(QStringLiteral("yyyy-MM")));
+        point.insert(QStringLiteral("count"), perMonth.value(month, 0));
+        monthly.append(point);
+    }
+
+    result.insert(QStringLiteral("newLast30Days"), recent);
+    result.insert(QStringLiteral("monthly"), monthly);
+    return result;
+}
+
 int DashboardController::ageFromBirthday(const QString &birthday)
 {
     const QDate born = parseIsoDate(birthday);

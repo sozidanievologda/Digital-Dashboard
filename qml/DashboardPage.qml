@@ -10,6 +10,7 @@ Item {
     signal navigateSettings()
 
     property var chartData: ({})
+    property var volunteerStats: ({ total: 0, newLast30Days: 0, monthly: [] })
     property string period: "30d"
     property string group: "day"
     property string rangeStart: ""
@@ -214,18 +215,29 @@ Item {
             page.selectedTagValue = "";
     }
 
+    function refreshVolunteerStats() {
+        page.volunteerStats = controller.volunteerStats();
+    }
+
     Component.onCompleted: {
         reloadChart();
         refreshAvailableTags();
+        refreshVolunteerStats();
     }
     onPeriodChanged: reloadChart()
     onGroupChanged: reloadChart()
+
+    onVisibleChanged: {
+        if (visible)
+            refreshVolunteerStats();
+    }
 
     Connections {
         target: controller
         function onDataRevisionChanged() {
             page.reloadChart();
             page.refreshAvailableTags();
+            page.refreshVolunteerStats();
         }
     }
 
@@ -382,22 +394,24 @@ Item {
 
                 StatCard {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     title: "Участники проекта"
                     value: page.formatNumber(controller.projectUsers)
                     hint: "по выбранным активностям"
                     accent: Theme.accent
                 }
 
-                StatCard {
+                VolunteerStatCard {
                     Layout.fillWidth: true
-                    title: "Волонтёры"
-                    value: page.formatNumber(controller.volunteers)
-                    hint: "в CRM"
-                    accent: Theme.success
+                    Layout.fillHeight: true
+                    total: page.volunteerStats.total || 0
+                    newLast30Days: page.volunteerStats.newLast30Days || 0
+                    monthly: page.volunteerStats.monthly || []
                 }
 
                 StatCard {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     title: "Всего в CRM"
                     value: page.formatNumber(controller.totalUsers)
                     hint: "пользователей"
@@ -406,6 +420,7 @@ Item {
 
                 StatCard {
                     Layout.fillWidth: true
+                    Layout.fillHeight: true
                     title: "Активности"
                     value: controller.selectedTagCount + " / " + controller.totalTagCount
                     hint: "выбрано тегов"
