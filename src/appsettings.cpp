@@ -128,7 +128,7 @@ QString AppSettings::projectTagPrefix() const
 {
     const QString fromEnv = envText("DD_PROJECT_TAG_PREFIX");
     return fromEnv.isEmpty()
-        ? textOr(settings_, QStringLiteral("project/tagPrefix"), QStringLiteral("ФПГ_ЦН"))
+        ? textOr(settings_, QStringLiteral("project/tagPrefix"), QStringLiteral("ФПГ_МБ35"))
         : fromEnv;
 }
 

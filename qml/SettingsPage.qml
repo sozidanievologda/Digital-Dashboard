@@ -301,7 +301,7 @@ Item {
                     AppTextField {
                         id: prefixField
                         Layout.fillWidth: true
-                        placeholderText: "ФПГ_ЦН"
+                        placeholderText: "ФПГ_МБ35"
                     }
 
                     Text {
@@ -320,7 +320,7 @@ Item {
                     AppTextField {
                         id: namesField
                         Layout.fillWidth: true
-                        placeholderText: "ФПГ_ЦН Консультации, ФПГ_ЦН Мастер-класс"
+                        placeholderText: "ФПГ_МБ35 Консультации, ФПГ_МБ35 Мастер-класс"
                     }
 
                     Text {
