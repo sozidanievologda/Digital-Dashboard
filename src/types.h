@@ -61,6 +61,7 @@ struct UserRow
     QVector<UserTag> tags;
     QVariantList attributes;
     QVector<qint64> filialIds;
+    QVector<qint64> managerIds;
     QVariantMap links;
 };
 

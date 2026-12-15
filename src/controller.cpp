@@ -245,11 +245,13 @@ void DashboardController::initialize(bool background)
 
     const bool detailsMigration = apiKeyConfigured() && db_.countUsers() > 0
         && db_.meta(QStringLiteral("user_details_version")) != QLatin1String("1");
+    const bool managersMigration = apiKeyConfigured() && db_.countUsers() > 0
+        && db_.meta(QStringLiteral("user_managers_version")) != QLatin1String("1");
     if (background && apiKeyConfigured()
-        && (detailsMigration || dataStatus_ != QLatin1String("live"))) {
-        QTimer::singleShot(800, this, [this, detailsMigration]() {
+        && (detailsMigration || managersMigration || dataStatus_ != QLatin1String("live"))) {
+        QTimer::singleShot(800, this, [this, detailsMigration, managersMigration]() {
             if (!syncing_)
-                syncNow(detailsMigration);
+                syncNow(detailsMigration || managersMigration);
         });
     }
 }
@@ -390,11 +392,15 @@ void DashboardController::recomputeMetrics()
 QVariantMap DashboardController::volunteerStats() const
 {
     QVariantMap result;
-    result.insert(QStringLiteral("total"), db_.countManagers());
+    result.insert(QStringLiteral("total"), 0);
+    result.insert(QStringLiteral("allTotal"), db_.countManagers());
     result.insert(QStringLiteral("newLast30Days"), 0);
     result.insert(QStringLiteral("monthly"), QVariantList());
     if (!db_.isOpen())
         return result;
+
+    const QSet<qint64> relevantManagers = db_.managerIdsForTags(selectedIds_);
+    result.insert(QStringLiteral("total"), relevantManagers.size());
 
     const QDate today = QDate::currentDate();
     const QDate firstDay = today.addDays(-29);
@@ -402,7 +408,7 @@ QVariantMap DashboardController::volunteerStats() const
 
     QHash<QDate, int> perMonth;
     int recent = 0;
-    for (const QDate &day : db_.managerCreatedDates()) {
+    for (const QDate &day : db_.managerCreatedDatesForIds(relevantManagers)) {
         if (!day.isValid())
             continue;
         if (day >= firstDay)

@@ -6,6 +6,7 @@ Card {
     id: root
 
     property int total: 0
+    property int allTotal: 0
     property int newLast30Days: 0
     property var monthly: []
     readonly property int barSpacing: 3
@@ -64,7 +65,7 @@ Card {
         }
 
         Text {
-            text: "новых за 30 дней: " + root.newLast30Days
+            text: "из " + root.allTotal + " · новых за 30 дней: " + root.newLast30Days
             color: Theme.muted
             font.pixelSize: 11
             elide: Text.ElideRight

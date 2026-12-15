@@ -360,6 +360,9 @@ def create_server(host: str = "127.0.0.1", port: int = 0, users: int = 1205,
         {"id": 500 + index, "createdAt": iso(now - timedelta(days=30 + index))}
         for index in range(managers)
     ]
+    for index, user in enumerate(server.users):
+        if server.managers:
+            user["responsibles"] = [server.managers[index % len(server.managers)]["id"]]
     server.user_comments = []
     server.quiet = quiet
     server.fail_next_create_user = False

@@ -31,6 +31,7 @@ public:
     int countProjectUsers() const;
     int countManagers() const;
     int countUsersForTags(const QVector<qint64> &tagIds) const;
+    QSet<qint64> managerIdsForTags(const QVector<qint64> &tagIds) const;
 
     QVector<TagRow> tagsWithCounts() const;
     QSet<qint64> customTagIds() const;
@@ -68,6 +69,7 @@ public:
     QVector<QDate> allUserCreatedDates() const;
     QVector<QDate> projectCreatedDates() const;
     QVector<QDate> managerCreatedDates() const;
+    QVector<QDate> managerCreatedDatesForIds(const QSet<qint64> &managerIds) const;
 
     bool upsertSnapshot(const SnapshotRow &row);
     bool insertSnapshots(const QVector<SnapshotRow> &rows);

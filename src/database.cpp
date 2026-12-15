@@ -51,6 +51,12 @@ const QStringList kSchema = {
         " PRIMARY KEY (user_id, tag_id)"
         ")"),
     QStringLiteral(
+        "CREATE TABLE IF NOT EXISTS user_managers ("
+        " user_id INTEGER NOT NULL,"
+        " manager_id INTEGER NOT NULL,"
+        " PRIMARY KEY (user_id, manager_id)"
+        ")"),
+    QStringLiteral(
         "CREATE TABLE IF NOT EXISTS managers ("
         " id INTEGER PRIMARY KEY,"
         " created_at TEXT,"
@@ -123,6 +129,7 @@ const QStringList kSchema = {
         " links_json TEXT NOT NULL DEFAULT '{}'"
         ")"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_user_tags_tag ON user_tags(tag_id)"),
+    QStringLiteral("CREATE INDEX IF NOT EXISTS idx_user_managers_manager ON user_managers(manager_id)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_project ON users(is_project)"),
     QStringLiteral("CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)"),
 };
@@ -384,6 +391,31 @@ int Database::countUsersForTags(const QVector<qint64> &tagIds) const
     return query.value(0).toInt();
 }
 
+QSet<qint64> Database::managerIdsForTags(const QVector<qint64> &tagIds) const
+{
+    QSet<qint64> result;
+    if (!isOpen() || tagIds.isEmpty())
+        return result;
+
+    QStringList ids;
+    ids.reserve(tagIds.size());
+    for (qint64 id : tagIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT DISTINCT um.manager_id FROM user_managers um "
+        "JOIN user_tags ut ON ut.user_id = um.user_id "
+        "JOIN managers m ON m.id = um.manager_id "
+        "WHERE ut.tag_id IN (%1)")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql))
+        return result;
+    while (query.next())
+        result.insert(query.value(0).toLongLong());
+    return result;
+}
+
 QVector<TagRow> Database::tagsWithCounts() const
 {
     QVector<TagRow> result;
@@ -475,6 +507,7 @@ bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &p
         QSqlQuery query(db_);
         for (const QString &sql : {
                  QStringLiteral("DELETE FROM user_tags"),
+                 QStringLiteral("DELETE FROM user_managers"),
                  QStringLiteral("DELETE FROM user_details"),
                  QStringLiteral("DELETE FROM users"),
                  QStringLiteral("DELETE FROM tags"),
@@ -574,6 +607,25 @@ bool Database::replaceUsers(const QVector<UserRow> &users, const QSet<qint64> &p
     }
 
     if (ok) {
+        QSqlQuery managerQuery(db_);
+        managerQuery.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO user_managers(user_id, manager_id) VALUES (?, ?)"));
+        for (const UserRow &user : users) {
+            for (qint64 managerId : user.managerIds) {
+                managerQuery.addBindValue(user.id);
+                managerQuery.addBindValue(managerId);
+                if (!managerQuery.exec()) {
+                    setError(managerQuery.lastError().text());
+                    rollback();
+                    break;
+                }
+            }
+            if (!ok)
+                break;
+        }
+    }
+
+    if (ok) {
         QSqlQuery cleanup(db_);
         for (const QString &sql : {
                  QStringLiteral(
@@ -638,6 +690,11 @@ bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &pr
         const QString sql = QStringLiteral("DELETE FROM user_tags WHERE user_id IN (%1)")
                                 .arg(ids.join(QLatin1Char(',')));
         if (!query.exec(sql)) {
+            fail(query.lastError().text());
+            break;
+        }
+        if (!query.exec(QStringLiteral("DELETE FROM user_managers WHERE user_id IN (%1)")
+                            .arg(ids.join(QLatin1Char(','))))) {
             fail(query.lastError().text());
             break;
         }
@@ -721,6 +778,24 @@ bool Database::upsertUsers(const QVector<UserRow> &users, const QSet<qint64> &pr
                 pairQuery.addBindValue(tag.id);
                 if (!pairQuery.exec()) {
                     fail(pairQuery.lastError().text());
+                    break;
+                }
+            }
+            if (!ok)
+                break;
+        }
+    }
+
+    if (ok) {
+        QSqlQuery managerQuery(db_);
+        managerQuery.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO user_managers(user_id, manager_id) VALUES (?, ?)"));
+        for (const UserRow &user : users) {
+            for (qint64 managerId : user.managerIds) {
+                managerQuery.addBindValue(user.id);
+                managerQuery.addBindValue(managerId);
+                if (!managerQuery.exec()) {
+                    fail(managerQuery.lastError().text());
                     break;
                 }
             }
@@ -999,6 +1074,7 @@ bool Database::deleteUser(qint64 id)
              QStringLiteral("DELETE FROM local_user_tags WHERE user_id = ?"),
              QStringLiteral("DELETE FROM participant_work WHERE user_id = ?"),
              QStringLiteral("DELETE FROM user_details WHERE user_id = ?"),
+             QStringLiteral("DELETE FROM user_managers WHERE user_id = ?"),
              QStringLiteral("DELETE FROM user_tags WHERE user_id = ?"),
              QStringLiteral("DELETE FROM users WHERE id = ?"),
          }) {
@@ -1422,6 +1498,31 @@ QVector<QDate> Database::managerCreatedDates() const
         return result;
     QSqlQuery query(db_);
     if (!query.exec(QStringLiteral("SELECT created_at FROM managers WHERE created_at IS NOT NULL")))
+        return result;
+    while (query.next()) {
+        const QDate day = parseIsoDate(query.value(0).toString());
+        if (day.isValid())
+            result.append(day);
+    }
+    return result;
+}
+
+QVector<QDate> Database::managerCreatedDatesForIds(const QSet<qint64> &managerIds) const
+{
+    QVector<QDate> result;
+    if (!isOpen() || managerIds.isEmpty())
+        return result;
+
+    QStringList ids;
+    ids.reserve(managerIds.size());
+    for (qint64 id : managerIds)
+        ids.append(QString::number(id));
+
+    QSqlQuery query(db_);
+    const QString sql = QStringLiteral(
+        "SELECT created_at FROM managers WHERE id IN (%1) AND created_at IS NOT NULL")
+                            .arg(ids.join(QLatin1Char(',')));
+    if (!query.exec(sql))
         return result;
     while (query.next()) {
         const QDate day = parseIsoDate(query.value(0).toString());

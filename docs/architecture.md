@@ -36,6 +36,7 @@
 Основные таблицы:
 
 - `users`, `user_tags`, `tags` — пользователи и теги CRM;
+- `user_managers` — связь участников с ответственными/менеджерами из CRM;
 - `user_details` — атрибуты, филиалы и ссылки из CRM;
 - `custom_tags` — теги, добавленные в проект вручную;
 - `client_statuses`, `adv_sources`, `create_sources`, `filials` — справочники;

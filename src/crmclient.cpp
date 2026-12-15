@@ -483,6 +483,25 @@ UserRow CrmClient::parseUser(const QJsonObject &object)
             user.tags.append(tag);
     }
 
+    QSet<qint64> managerIds;
+    for (const QJsonValue &value : object.value(QStringLiteral("responsibles")).toArray()) {
+        const qint64 managerId = value.toVariant().toLongLong();
+        if (managerId > 0)
+            managerIds.insert(managerId);
+    }
+    for (const QJsonValue &value : object.value(QStringLiteral("joins")).toArray()) {
+        if (!value.isObject())
+            continue;
+        const qint64 managerId = value.toObject()
+                                     .value(QStringLiteral("managerId"))
+                                     .toVariant()
+                                     .toLongLong();
+        if (managerId > 0)
+            managerIds.insert(managerId);
+    }
+    for (qint64 managerId : managerIds)
+        user.managerIds.append(managerId);
+
     const QJsonArray attributes = object.value(QStringLiteral("attributes")).toArray();
     for (const QJsonValue &value : attributes) {
         if (!value.isObject())

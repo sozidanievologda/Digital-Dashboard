@@ -405,6 +405,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     total: page.volunteerStats.total || 0
+                    allTotal: page.volunteerStats.allTotal || 0
                     newLast30Days: page.volunteerStats.newLast30Days || 0
                     monthly: page.volunteerStats.monthly || []
                 }
